@@ -558,7 +558,7 @@ public static class HellForgePack
         var exportVol = VolumeKey(plan.Output);
         long linkableBytes = plan.Selection.Files
             .Where(f => f.Size > 0 && plan.Local.TryGetValue(f.Sha256, out var src) &&
-                        PackArtifactEngine.IsManagedImmutableBlobSource(src) &&
+                        PackArtifactEngine.IsManagedImmutableBlobSource(src, f.Size, f.Sha256) &&
                         string.Equals(VolumeKey(src), exportVol, StringComparison.Ordinal))
             .Sum(f => f.Size);
         long concurrentWorkingBytes = plan.Missing
@@ -752,7 +752,7 @@ public static class HellForgePack
 
             string actualSha;
             Pack.FileSnapshot? localExactSnap;
-            if (PackArtifactEngine.IsManagedImmutableBlobSource(localSource))
+            if (PackArtifactEngine.IsManagedImmutableBlobSource(localSource, file.Size, file.Sha256))
             {
                 (actualSha, localExactSnap) = await PackArtifactEngine.LinkOrCopyVerifiedWithSnapshotAsync(
                     localSource, localTarget, file.Size, file.Sha256, hashCache, ct, ReportLocal, setReadOnly: false, availableBytes: availableBytes, onCreated: _ => writing(localTarget, true));

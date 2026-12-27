@@ -1162,7 +1162,7 @@ def _classify_era(
     inp: NormalizedIncidentInput,
     evs: Sequence[FlightRecorderEvent],
 ) -> tuple[str, str | None]:
-    """Return ('legacy' | 'v29_plus' | 'conflict', conflict_note_or_none)."""
+    """Return ('legacy' | 'v29_plus' | 'conflict' | 'unknown', era_note_or_none)."""
     votes: list[tuple[str, bool]] = []
     if inp.launcher_version:
         mv = _SEMVER_PREFIX_RE.match(inp.launcher_version)
@@ -1181,13 +1181,18 @@ def _classify_era(
     if has_v29_log_markers:
         votes.append(("v2.9/r34_log_markers=True", True))
 
+    if not votes:
+        return (
+            "unknown",
+            "No launcher_version or rNN-xxxx match_hash present in input; version-specific root-cause attribution (pre-v2.9.0/<=r33 defect vs v2.9.0+/r34+ behavior) is unverified.",
+        )
     if any(v for _, v in votes) and any(not v for _, v in votes):
         detail = ", ".join(lbl for lbl, _ in votes)
         return (
             "conflict",
             f"Conflicting version/catalog signals ({detail}); era-specific root-cause attribution is uncertain until installed launcher and mod archive revisions are verified.",
         )
-    if any(v for _, v in votes):
+    if all(v for _, v in votes):
         return ("v29_plus", None)
     return ("legacy", None)
 
@@ -1297,9 +1302,8 @@ def classify_incident(
                 f"`MAIN_THREAD_STALL_SAMPLE` gap={sm['gap_ms']}ms in state={sm['state']} rip={sm['rip']} stack={sm['stack']}."
             )
 
-    era, era_conflict_note = _classify_era(inp, evs)
-    if era_conflict_note:
-        blind_spots.append(era_conflict_note)
+    era, era_note = _classify_era(inp, evs)
+    record_era_blind_spot = era == "conflict"
 
     # Ship-state RenderFlush premature 250ms pool_timeout (pre-v2.9.0 / <= r33 renderCloseActive=1 bug, or unexpected <=320ms regression)
     for ev in evs:
@@ -1321,19 +1325,28 @@ def classify_incident(
                 ship_stall_evidence.append(
                     f"v2.9.0+ (`r34+`) regression check: in-play `HF_STATE_SHIP` hit `{ev.raw_tag}` (<=320ms pool_timeout without `QT(...)`); verify `g_quitting` vs `g_render_wait_depth` separation."
                 )
-            else:
+            elif era == "conflict":
                 ship_stall_score = max(ship_stall_score, 0.70)
                 ship_stall_evidence.append(
-                    f"Uncertain version era ({era_conflict_note}): `{ev.raw_tag}` in `HF_STATE_SHIP` without `QT(...)`; verify installed `clean-exit` version (`<=0.3.9` legacy quit-budget conflation vs `>=0.3.10` regression)."
+                    f"Uncertain version era ({era_note}): `{ev.raw_tag}` in `HF_STATE_SHIP` without `QT(...)`; verify installed `clean-exit` version (`<=0.3.9` legacy quit-budget conflation vs `>=0.3.10` regression)."
+                )
+            else:
+                record_era_blind_spot = True
+                ship_stall_score = max(ship_stall_score, 0.80)
+                ship_stall_evidence.append(
+                    f"Unverified version era (missing `launcher_version` / `rNN-xxxx` `match_hash`): `{ev.raw_tag}` in `HF_STATE_SHIP` without `QT(...)`; verify installed `clean-exit` version (`<=0.3.9` legacy quit-budget conflation vs `>=0.3.10` regression)."
                 )
 
     if ship_stall_score >= min_confidence:
         if era == "v29_plus":
             ship_summary = "Main gameplay thread stalled >=3s on ship/join barrier during peer package streaming or RenderFlush/TaskManager wait (v2.9.0+/r34+: inspect live HF_STATE_SHIP worker-wake telemetry and peer bundle load)."
+        elif era == "legacy":
+            ship_summary = "Main gameplay thread stalled >=3s on ship/join barrier while streaming peer packages or waiting on RenderFlush/TaskManager (pre-v2.9.0/<=r33 lacked HF_STATE_SHIP worker wakes)."
         elif era == "conflict":
             ship_summary = "Uncertain version era (conflicting launcher vs catalog metadata): main gameplay thread stalled on ship/join barrier; verify installed clean-exit/heavy-seaf versions before attributing cause."
         else:
-            ship_summary = "Main gameplay thread stalled >=3s on ship/join barrier while streaming peer packages or waiting on RenderFlush/TaskManager (pre-v2.9.0/<=r33 lacked HF_STATE_SHIP worker wakes)."
+            record_era_blind_spot = True
+            ship_summary = "Main gameplay thread stalled on ship/join barrier during peer package streaming or RenderFlush/TaskManager wait (version era unverified; supply launcher_version / rNN-xxxx match_hash to distinguish <=r33 vs r34+)."
         matches.append(
             SignatureMatch(
                 signature="ship_join_package_stall",
@@ -1410,10 +1423,16 @@ def classify_incident(
                 handoff_evidence.append(
                     f"Surviving non-promoted joiner (`ph={ev.phase.state_code},J,p{ev.phase.peers}` with `HS(R>M)`/`DR(0x4)`, v2.9.0+/`r34+`): upstream host handoff observed; verify `CHAOS_UPSTREAM_HOST_CHANGED` epoch reset and new-host heartbeat sync."
                 )
-            else:
+            elif era == "conflict":
                 handoff_score = max(handoff_score, 0.78)
                 handoff_evidence.append(
-                    f"Uncertain version era ({era_conflict_note}): surviving non-promoted joiner (`ph={ev.phase.state_code},J,p{ev.phase.peers}` with `HS(R>M)`/`DR(0x4)`); verify installed `chaos-invasions` version (`<=0.5.107` binary-Host omission vs `>=0.5.108` handoff)."
+                    f"Uncertain version era ({era_note}): surviving non-promoted joiner (`ph={ev.phase.state_code},J,p{ev.phase.peers}` with `HS(R>M)`/`DR(0x4)`); verify installed `chaos-invasions` version (`<=0.5.107` binary-Host omission vs `>=0.5.108` handoff)."
+                )
+            else:
+                record_era_blind_spot = True
+                handoff_score = max(handoff_score, 0.90)
+                handoff_evidence.append(
+                    f"Surviving non-promoted joiner (`ph={ev.phase.state_code},J,p{ev.phase.peers}` with `HS(R>M)`/`DR(0x4)`, unverified version era): upstream host handoff observed; verify installed `chaos-invasions` version (`<=0.5.107` binary-Host omission vs `>=0.5.108` `CHAOS_UPSTREAM_HOST_CHANGED` handoff)."
                 )
 
     if handoff_score >= min_confidence:
@@ -1526,6 +1545,11 @@ def classify_incident(
     # 5. seat_escrow_leak (#50 / #53 / Heavy SEAF co-op)
     seat_score = 0.0
     seat_evidence: list[str] = []
+    seaf_signal_kinds = (
+        int(sig.seaf_custom_limit_hits > 0)
+        + int(sig.seaf_post_spawn_throws > 0)
+        + int(sig.seaf_ship_director_null_hits > 0)
+    )
     if sig.seaf_custom_limit_hits > 0:
         if era == "legacy":
             seat_score = max(seat_score, 0.88)
@@ -1537,10 +1561,16 @@ def classify_incident(
             seat_evidence.append(
                 f"v2.9.0+ (`r34+`): observed {sig.seaf_custom_limit_hits} `custom squad limit reached (18 troops)` refusal(s); active custom troops + pending calls + 25s-tracked `unverified_shuttles` hit the 18-troop cap (check for suspected reclamation regression only if cap stays latched >25s after shuttle departure)."
             )
-        else:
+        elif era == "conflict":
             seat_score = max(seat_score, 0.68)
             seat_evidence.append(
-                f"Uncertain version era ({era_conflict_note}): observed {sig.seaf_custom_limit_hits} `custom squad limit reached (18 troops)` refusal(s); verify installed `heavy-seaf-presence` version (`<=1.2.0-clonedivers.48` legacy leak vs `>=1.2.0-clonedivers.49` active cap/reclamation)."
+                f"Uncertain version era ({era_note}): observed {sig.seaf_custom_limit_hits} `custom squad limit reached (18 troops)` refusal(s); verify installed `heavy-seaf-presence` version (`<=1.2.0-clonedivers.48` legacy leak vs `>=1.2.0-clonedivers.49` active cap/reclamation)."
+            )
+        else:
+            record_era_blind_spot = True
+            seat_score = max(seat_score, 0.74)
+            seat_evidence.append(
+                f"Unverified version era (missing `launcher_version` / `rNN-xxxx` `match_hash`): observed {sig.seaf_custom_limit_hits} `custom squad limit reached (18 troops)` refusal(s); cannot attribute to pre-v2.9.0 seat leak without confirming `heavy-seaf-presence <= 1.2.0-clonedivers.48` (`<= r33`) vs normal `>= 1.2.0-clonedivers.49` (`r34+`) 18-troop cap saturation."
             )
     if sig.seaf_post_spawn_throws > 0:
         if era == "legacy":
@@ -1553,10 +1583,16 @@ def classify_incident(
             seat_evidence.append(
                 f"v2.9.0+ (`r34+`): observed {sig.seaf_post_spawn_throws} post-`RequestEntitySpawn` (`0xFD9710`) validation throw(s); `DispatchCalls` tracks `spawned_id` in `unverified_shuttles` for 25s gone-reclamation (suspected regression only if `spawned_id == 0` fell back to `unverified_troops += 6`)."
             )
-        else:
+        elif era == "conflict":
             seat_score = max(seat_score, 0.72)
             seat_evidence.append(
-                f"Uncertain version era ({era_conflict_note}): observed {sig.seaf_post_spawn_throws} post-`RequestEntitySpawn` (`0xFD9710`) validation throw(s); cannot distinguish legacy 6-seat leak from `1.2.0-clonedivers.49+` `unverified_shuttles` tracking without verifying installed archive version."
+                f"Uncertain version era ({era_note}): observed {sig.seaf_post_spawn_throws} post-`RequestEntitySpawn` (`0xFD9710`) validation throw(s); cannot distinguish legacy 6-seat leak from `1.2.0-clonedivers.49+` `unverified_shuttles` tracking without verifying installed archive version."
+            )
+        else:
+            record_era_blind_spot = True
+            seat_score = max(seat_score, 0.84)
+            seat_evidence.append(
+                f"Unverified version era (missing `launcher_version` / `rNN-xxxx` `match_hash`): observed {sig.seaf_post_spawn_throws} post-`RequestEntitySpawn` (`0xFD9710`) validation throw(s); verify installed `heavy-seaf-presence` version (`<=1.2.0-clonedivers.48` 6-seat leak vs `>=1.2.0-clonedivers.49` 25s `unverified_shuttles` reclamation)."
             )
     if sig.seaf_ship_director_null_hits > 0:
         if era == "legacy":
@@ -1569,20 +1605,31 @@ def classify_incident(
             seat_evidence.append(
                 "v2.9.0+ (`r34+`): `SQUAD_ASSETS_REFUSED` / `SQUADS_REFUSED` reported `invalid game pointer` / `unreadable game data`; inspect `prove()` / `native_patrol_row()` validation during host warmup (suspected regression if emitted on a joiner ship)."
             )
-        else:
+        elif era == "conflict":
             seat_score = max(seat_score, 0.70)
             seat_evidence.append(
-                f"Uncertain version era ({era_conflict_note}): `SQUAD_ASSETS_REFUSED` / `SQUADS_REFUSED` reported `invalid game pointer` / `unreadable game data`; verify installed `heavy-seaf-presence` version before attributing between legacy ship `population()` call and `r34+` host warmup validation."
+                f"Uncertain version era ({era_note}): `SQUAD_ASSETS_REFUSED` / `SQUADS_REFUSED` reported `invalid game pointer` / `unreadable game data`; verify installed `heavy-seaf-presence` version before attributing between legacy ship `population()` call and `r34+` host warmup validation."
+            )
+        else:
+            record_era_blind_spot = True
+            seat_score = max(seat_score, 0.80)
+            seat_evidence.append(
+                "Unverified version era (missing `launcher_version` / `rNN-xxxx` `match_hash`): `SQUAD_ASSETS_REFUSED` / `SQUADS_REFUSED` reported `invalid game pointer` / `unreadable game data`; verify installed `heavy-seaf-presence` version (`<=1.2.0-clonedivers.48` legacy ship `population()` call vs `>=1.2.0-clonedivers.49` host warmup validation)."
             )
     elif sig.seaf_assets_refusals:
         seat_score = max(seat_score, 0.72)
         seat_evidence.extend(sig.seaf_assets_refusals[:2])
+
+    if era == "unknown" and seaf_signal_kinds >= 2:
+        seat_score += 0.09
 
     if seat_score >= min_confidence:
         if era == "v29_plus":
             seat_summary = "Heavy SEAF custom 18-troop cap refusal, post-spawn shuttle validation refusal (tracked via 25s `unverified_shuttles` reclamation), or host warmup pointer check failure observed."
         elif era == "conflict":
             seat_summary = "Uncertain version era (conflicting launcher vs catalog signals): Heavy SEAF squad cap or pointer refusal observed; verify installed `heavy-seaf-presence` archive version before attributing root cause."
+        elif era == "unknown":
+            seat_summary = "Unverified version era (missing launcher_version / rNN-xxxx match_hash): Heavy SEAF squad cap, post-spawn validation, or pointer refusal observed; verify installed `heavy-seaf-presence` version (`<=1.2.0-clonedivers.48` vs `>=1.2.0-clonedivers.49`) before attributing root cause."
         else:
             seat_summary = "Pre-v2.9.0 Heavy SEAF squad delivery leaked custom 6-seat escrow (`unverified_troops`), phantom inflight troop delta, or latched `failed=true` on legacy ship `population()` check."
         matches.append(
@@ -1603,6 +1650,9 @@ def classify_incident(
                 ],
             )
         )
+
+    if record_era_blind_spot and era_note and era_note not in blind_spots:
+        blind_spots.append(era_note)
 
     # 6. bikeshed_pool_exhaustion (#50 / #51 / #53)
     bk_score = 0.0

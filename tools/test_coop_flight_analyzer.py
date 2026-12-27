@@ -442,6 +442,36 @@ class TestVerifiedCallSitesAgainstWorktree(unittest.TestCase):
         self.assertIn("Uncertain version era", c_match.summary)
         self.assertNotIn("leaked custom 6-seat escrow", c_match.summary)
 
+        # Unversioned log (no launcher_version and no rNN-xxxx match_hash) MUST NOT default to legacy
+        # or claim a definite pre-v2.9.0 6-seat leak; it must report an unverified version era + blind spot!
+        unversioned_cap = cfa.analyze_any(
+            "SUPPORT_SQUAD_REFUSED: SEAF Stealth Squad: custom squad limit reached (18 troops)",
+            source_label="unversioned-cap-only",
+        )
+        assert isinstance(unversioned_cap, list)
+        u_inc = unversioned_cap[0]
+        self.assertTrue(any("No launcher_version or rNN-xxxx match_hash" in b for b in u_inc.telemetry_blind_spots))
+        u_match = {m.signature: m for m in u_inc.matches}["seat_escrow_leak"]
+        self.assertIn("Unverified version era", u_match.summary)
+        self.assertNotIn("Pre-v2.9.0", u_match.summary)
+        self.assertNotIn("leaked 6 seats", " ".join(u_match.evidence))
+        self.assertEqual(u_match.severity, "medium")
+
+        # Explicit pre-v2.9.0 metadata (launcher 2.8.0 / r33-ab25) still attributes legacy <= r33 behavior:
+        legacy_cap = cfa.analyze_any(
+            {
+                "runId": "r33-legacy-cap",
+                "launcher_version": "2.8.0",
+                "match_hash": "r33-ab25",
+                "exitCode": 0,
+                "log_tail": "SUPPORT_SQUAD_REFUSED: SEAF Stealth Squad: custom squad limit reached (18 troops)",
+            }
+        )
+        assert isinstance(legacy_cap, list)
+        l_match = {m.signature: m for m in legacy_cap[0].matches}["seat_escrow_leak"]
+        self.assertIn("Pre-v2.9.0", l_match.summary)
+        self.assertEqual(l_match.severity, "high")
+
     @unittest.skipUnless(WT_V28_ROOT.exists(), "wt-v28 read-only reference worktree not present")
     def test_exact_interior_hazard_lines_match_wt_v28(self) -> None:
         exact_witnesses = [

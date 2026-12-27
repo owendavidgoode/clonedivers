@@ -1534,10 +1534,18 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
                 PackArtifactEngine.ClearReadOnlyInDirectory(found.Folder);
                 PackArtifactEngine.ClearReadOnlyInDirectory(source);
                 System.Text.Json.JsonElement imported = default;
+                string? validatedImportedFolder = null;
                 Exception? restoreBodyError = null;
                 try
                 {
                     imported = await commands.RunAsync(["mod-add", "--file", Path.Combine(source, "manifest.json")], ct);
+                    if (Text(imported, "id") != id)
+                        throw new InvalidDataException("The restore returned a different pack ID.");
+                    if (OptionalText(imported, "folder") is { Length: > 0 } rawImportedFolder)
+                    {
+                        ValidateModFolder(rawImportedFolder);
+                        validatedImportedFolder = rawImportedFolder;
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -1550,19 +1558,13 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
                     var combinedBlobs = backupBlobs.Concat(incoming.Selection.Files.Select(f => f.Name))
                         .Distinct(PlatformPaths.Comparer)
                         .ToArray();
-                    string? importedFolder = restoreBodyError == null &&
-                                             imported.ValueKind == JsonValueKind.Object &&
-                                             imported.TryGetProperty("folder", out var folderEl)
-                        ? folderEl.GetString()
-                        : null;
                     RunResealAfterCli(
                         restoreBodyError,
                         (found.Folder, combinedBlobs),
                         (old.Folder, backupBlobs),
-                        (importedFolder, backupBlobs),
+                        (validatedImportedFolder, backupBlobs),
                         (source, backupBlobs));
                 }
-                if (Text(imported, "id") != id) throw new InvalidDataException("The restore returned a different pack ID.");
             }
         }
         current = await ModsAsync(ct);
@@ -1680,6 +1682,8 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
 
         var fullRoot = Path.GetFullPath(Root);
         var fullCache = Path.GetFullPath(CacheRoot);
+        var managedModsPrefix = Path.TrimEndingDirectorySeparator(Path.Combine(fullRoot, "mods")) + Path.DirectorySeparatorChar;
+        var managedCachePrefix = Path.TrimEndingDirectorySeparator(fullCache) + Path.DirectorySeparatorChar;
         FileSafety.RejectLinkedAncestors(fullRoot);
         if (Directory.Exists(fullRoot)) FileSafety.RejectLink(fullRoot);
         FileSafety.RejectLinkedAncestors(fullCache);
@@ -1687,8 +1691,16 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
 
         foreach (var (folder, blobs) in extraInventories)
         {
-            if (string.IsNullOrWhiteSpace(folder) || blobs == null || !Directory.Exists(folder)) continue;
-            SealRecognizedFlatInventory(folder, blobs);
+            if (string.IsNullOrWhiteSpace(folder) || blobs == null) continue;
+            var fullFolder = Path.GetFullPath(folder);
+            bool withinManagedBoundary =
+                fullFolder.StartsWith(managedModsPrefix, RecoveryPathComparison) ||
+                fullFolder.StartsWith(managedCachePrefix, RecoveryPathComparison) ||
+                (Directory.Exists(fullFolder) && HellForgePack.ReadStorageReceipt(fullFolder) != null);
+            if (!withinManagedBoundary)
+                throw new InvalidDataException($"Refusing to seal files outside managed installation or cache: {fullFolder}");
+            if (!Directory.Exists(fullFolder)) continue;
+            SealRecognizedFlatInventory(fullFolder, blobs);
         }
 
         var exportsDir = Path.Combine(fullCache, "exports");

@@ -653,6 +653,159 @@ internal static class V29FeaturesTests
               !File.Exists(Path.Combine(rbInstalledPack, files[1].Name)) &&
               (File.GetAttributes(restoredUniquePath) & FileAttributes.ReadOnly) != 0,
             "InstallPackAsync rollback reseals restored installation files unique to the previous selection as FileAttributes.ReadOnly");
+
+        // 4) Crafted backup donor (backups/<ts-guid>/previous-pack) with mismatched recorded size/SHA or incomplete
+        //    inventory in before.json MUST NOT qualify as a managed immutable hardlink source or inherit ReadOnly!
+        var forgedBackupRoot = Path.Combine(area, "forged-backup-donor", "backups", "20261227-041500-" + Guid.NewGuid().ToString("N"));
+        var forgedPrevPack = Path.Combine(forgedBackupRoot, "previous-pack");
+        Directory.CreateDirectory(forgedPrevPack);
+        var forgedDonorBlob = Path.Combine(forgedPrevPack, files[5].Name);
+        await File.WriteAllBytesAsync(forgedDonorBlob, payloads[files[5].Sha256]);
+        var forgedManifestPath = Path.Combine(forgedPrevPack, "manifest.json");
+        await File.WriteAllTextAsync(forgedManifestPath, JsonSerializer.Serialize(new { Version = 1, Guid = packGuid, Name = "Forged Backup" }));
+        // Case A: before.json records matching filename, but WRONG SHA-256 -> rejected!
+        await File.WriteAllTextAsync(Path.Combine(forgedBackupRoot, "before.json"), JsonSerializer.Serialize(new
+        {
+            files = new[]
+            {
+                new { Relative = "manifest.json", Bytes = new FileInfo(forgedManifestPath).Length, Sha256 = await HellForgePack.HashAsync(forgedManifestPath) },
+                new { Relative = files[5].Name, Bytes = files[5].Size, Sha256 = new string('a', 64) }
+            }
+        }, HellForgePack.Json));
+        check(!PackArtifactEngine.IsManagedImmutableBlobSource(forgedDonorBlob, files[5].Size, files[5].Sha256),
+            "IsManagedImmutableBlobSource rejects backup donor whose before.json SHA-256 mismatches expected shard digest");
+        // Case B: before.json records matching filename & SHA-256, but previous-pack has an unrecorded extra file -> rejected!
+        await File.WriteAllTextAsync(Path.Combine(forgedBackupRoot, "before.json"), JsonSerializer.Serialize(new
+        {
+            files = new[]
+            {
+                new { Relative = "manifest.json", Bytes = new FileInfo(forgedManifestPath).Length, Sha256 = await HellForgePack.HashAsync(forgedManifestPath) },
+                new { Relative = files[5].Name, Bytes = files[5].Size, Sha256 = files[5].Sha256 }
+            }
+        }, HellForgePack.Json));
+        await File.WriteAllBytesAsync(Path.Combine(forgedPrevPack, "unrecorded.patch_0"), [9, 9, 9]);
+        check(!PackArtifactEngine.IsManagedImmutableBlobSource(forgedDonorBlob, files[5].Size, files[5].Sha256),
+            "IsManagedImmutableBlobSource rejects backup donor with incomplete/extra unrecorded inventory in previous-pack");
+        var forgedExportDir = Path.Combine(prefetchRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
+        var forgedPlan = new HellForgePack.Plan(
+            selection with { Files = [files[5]] },
+            forgedExportDir,
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [files[5].Sha256] = forgedDonorBlob });
+        await HellForgePack.ExportAsync(forgedPlan, download: false, progress: null, ct: CancellationToken.None, availableBytes: _ => long.MaxValue);
+        var forgedDonorSnap = Pack.FileSnapshot.ForCache(forgedDonorBlob)!.Value;
+        var forgedExportSnap = Pack.FileSnapshot.ForCache(Path.Combine(forgedExportDir, files[5].Name))!.Value;
+        check((forgedDonorSnap.IdLow != forgedExportSnap.IdLow || forgedDonorSnap.IdHigh != forgedExportSnap.IdHigh) &&
+              (File.GetAttributes(forgedDonorBlob) & FileAttributes.ReadOnly) == 0,
+            "ExportAsync copies crafted backup donors with unverified before.json inventory and never marks donor ReadOnly");
+        HellForgePack.DeleteStorageFolder(prefetchRoot, forgedExportDir);
+
+        // 5) Write exclusion across source verification and hardlinking:
+        //    sourceGuard holds FileShare.Read before hashing through CreateHardLinkW, blocking any concurrent same-inode
+        //    in-place rewrite with restored mtime during linking (and rejecting sources already held open for write)!
+        var writeLockedDonor = Path.Combine(validPrevPack, files[1].Name);
+        PackArtifactEngine.ClearReadOnlyIfPresent(writeLockedDonor);
+        bool blockedOpenWriter = false;
+        using (var activeWriter = new FileStream(writeLockedDonor, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
+        {
+            try
+            {
+                await PackArtifactEngine.LinkOrCopyVerifiedAsync(
+                    writeLockedDonor,
+                    Path.Combine(secondExportDir, "blocked-open-writer.patch_0"),
+                    files[1].Size,
+                    files[1].Sha256);
+            }
+            catch (IOException) { blockedOpenWriter = true; }
+        }
+        bool blockedMidLinkRewrite = false;
+        PackArtifactEngine.HardLinkOverrideForTests = (src, _) =>
+        {
+            // Attempt an in-place same-inode rewrite with restored LastWriteTimeUtc DURING hardlinking:
+            var savedMtime = File.GetLastWriteTimeUtc(src);
+            using var sneakWrite = new FileStream(src, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
+            sneakWrite.WriteByte(0x7F);
+            File.SetLastWriteTimeUtc(src, savedMtime);
+            return true;
+        };
+        try
+        {
+            await PackArtifactEngine.LinkOrCopyVerifiedAsync(
+                writeLockedDonor,
+                Path.Combine(secondExportDir, "blocked-midlink-rewrite.patch_0"),
+                files[1].Size,
+                files[1].Sha256);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException) { blockedMidLinkRewrite = true; }
+        finally
+        {
+            PackArtifactEngine.HardLinkOverrideForTests = null;
+            PackArtifactEngine.SealFileReadOnlyStrict(writeLockedDonor);
+        }
+        check(blockedOpenWriter && blockedMidLinkRewrite &&
+              !File.Exists(Path.Combine(secondExportDir, "blocked-open-writer.patch_0")) &&
+              !File.Exists(Path.Combine(secondExportDir, "blocked-midlink-rewrite.patch_0")),
+            "LinkOrCopyVerifiedAsync maintains FileShare.Read write exclusion across verification and hardlinking");
+
+        // 6) Malformed CLI rollback response returning an out-of-bounds folder (or wrong pack ID) MUST fail closed
+        //    BEFORE RunResealAfterCli runs and MUST NEVER mark external files ReadOnly!
+        var extCliDir = Path.Combine(area, "external-cli-folder-escape");
+        Directory.CreateDirectory(extCliDir);
+        var extCliVictim = Path.Combine(extCliDir, "legacy_only.patch_9");
+        await File.WriteAllBytesAsync(extCliVictim, payloads[files[4].Sha256]);
+        bool directBoundaryRejected = false;
+        try
+        {
+            resealClient.ResealManagedImmutableFolders((extCliDir, ["legacy_only.patch_9"]));
+        }
+        catch (InvalidDataException) { directBoundaryRejected = true; }
+
+        var badCliRoot = Path.Combine(area, "rollback-bad-cli-folder", "HellForge");
+        Directory.CreateDirectory(Path.Combine(badCliRoot, "mods"));
+        var baseBadCommands = new Clonedivers.ModeRollbackTests.Commands(badCliRoot, "clonedivers");
+        var badInstalledPack = Path.Combine(badCliRoot, "mods", "pack." + packGuid);
+        File.Delete(Path.Combine(badInstalledPack, "sentinel"));
+        await File.WriteAllTextAsync(Path.Combine(badInstalledPack, "manifest.json"), JsonSerializer.Serialize(new { Version = 1, Guid = packGuid, Name = "Clonedivers Old" }));
+        var badCliOldShard = Path.Combine(badInstalledPack, "legacy_only.patch_9");
+        await File.WriteAllBytesAsync(badCliOldShard, payloads[files[4].Sha256]);
+        PackArtifactEngine.SealFileReadOnlyStrict(badCliOldShard);
+        await File.WriteAllTextAsync(Path.Combine(badCliRoot, "mods", "hellforge-mods.json"), "{}");
+
+        var badCliWrapper = new StubCli((args, ct) =>
+        {
+            var resp = baseBadCommands.RunAsync(args, ct).GetAwaiter().GetResult();
+            if (args.Count > 0 && args[0] == "mod-add" && baseBadCommands.Imports == 2)
+            {
+                return JsonSerializer.SerializeToElement(new
+                {
+                    id = "pack." + packGuid,
+                    folder = extCliDir
+                });
+            }
+            return resp;
+        });
+        var badCliClient = new HellForgeClient(badCliRoot, badCliWrapper)
+        {
+            RequireCliQuiescent = () => { },
+            AvailablePackBytes = _ => long.MaxValue
+        };
+        var badCliIncomingDir = Path.Combine(badCliClient.CacheRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
+        var badCliIncomingPlan = new HellForgePack.Plan(
+            rbIncomingSel,
+            badCliIncomingDir,
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [files[1].Sha256] = steamCommonFile });
+        await HellForgePack.ExportAsync(badCliIncomingPlan, download: false, progress: null, ct: CancellationToken.None, availableBytes: _ => long.MaxValue);
+
+        Exception? badCliErr = null;
+        try
+        {
+            await badCliClient.InstallPackAsync(badCliIncomingDir, rbIncomingSel, progress: null, ct: CancellationToken.None);
+        }
+        catch (Exception ex) { badCliErr = ex; }
+        check(directBoundaryRejected &&
+              badCliErr != null &&
+              badCliErr.ToString().Contains("outside this installation", StringComparison.OrdinalIgnoreCase) &&
+              (File.GetAttributes(extCliVictim) & FileAttributes.ReadOnly) == 0,
+            "RestorePackChangeAsync and ResealManagedImmutableFolders reject out-of-bounds CLI folders without mutating external file attributes");
     }
 
     static async Task TestSquadLoadoutCodesAndLobbyParityAsync(string area, Action<bool, string> check)

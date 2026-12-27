@@ -178,15 +178,17 @@ public static partial class PackArtifactEngine
     /// validated <c>backups/*/previous-pack</c>, or receipted <c>mods/pack.&lt;our-guid&gt;</c> — NEVER <c>steamapps\common\</c>,
     /// user-owned donor folders, third-party <c>mods/pack.*</c> folders, or unsealed <c>.clonedivers-resume</c> staging folders.
     /// </summary>
-    internal static bool IsManagedImmutableBlobSource(string? path)
+    internal static bool IsManagedImmutableBlobSource(string? path, long? expectedSize = null, string? expectedSha256 = null)
     {
         if (string.IsNullOrWhiteSpace(path) || IsResolvedSteamAppsCommonPath(path)) return false;
+        if (expectedSha256 != null && !FileSafety.IsSha256(expectedSha256)) return false;
         try
         {
             var full = Path.GetFullPath(path);
             var leaf = Path.GetFileName(full);
             if (string.IsNullOrWhiteSpace(leaf) || leaf.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
                 return false;
+            ValidateArtifactName(leaf);
 
             var parentPath = Path.GetDirectoryName(full);
             if (string.IsNullOrWhiteSpace(parentPath)) return false;
@@ -195,61 +197,130 @@ public static partial class PackArtifactEngine
             FileSafety.RejectLinkedAncestors(parent.FullName);
             FileSafety.RejectLink(full);
 
+            var candidateInfo = new FileInfo(full);
+            if (!candidateInfo.Exists || (expectedSize is { } reqSize && candidateInfo.Length != reqSize))
+                return false;
+            if (File.Exists(Path.Combine(parent.FullName, "hellforge-mod.json")) ||
+                File.Exists(Path.Combine(parent.FullName, ".clonedivers-resume")) ||
+                Directory.EnumerateDirectories(parent.FullName).Any())
+            {
+                return false;
+            }
+
             if (parent.Name.Equals("previous-pack", StringComparison.OrdinalIgnoreCase) &&
                 parent.Parent is { } backupDir &&
                 (backupDir.Attributes & FileAttributes.ReparsePoint) == 0 &&
                 HellForgePack.IsPackBackup(backupDir.Name) &&
+                !backupDir.Name.Contains("-regular-", StringComparison.OrdinalIgnoreCase) &&
                 backupDir.Parent is { } backupsRoot &&
                 (backupsRoot.Attributes & FileAttributes.ReparsePoint) == 0 &&
                 backupsRoot.Name.Equals("backups", StringComparison.OrdinalIgnoreCase))
             {
                 var beforeJson = Path.Combine(backupDir.FullName, "before.json");
                 var manifestJson = Path.Combine(parent.FullName, "manifest.json");
-                if (!File.Exists(beforeJson) || !File.Exists(manifestJson) ||
-                    File.Exists(Path.Combine(parent.FullName, "hellforge-mod.json")) ||
-                    Directory.EnumerateDirectories(parent.FullName).Any())
-                {
+                if (!File.Exists(beforeJson) || !File.Exists(manifestJson))
                     return false;
-                }
+
                 FileSafety.RejectLink(beforeJson);
                 FileSafety.RejectLink(manifestJson);
-                using var mDoc = JsonDocument.Parse(FileSafety.ReadMetadata(manifestJson, 4 * 1024 * 1024));
-                var guid = mDoc.RootElement.TryGetProperty("Guid", out var gEl) ? gEl.GetString() : null;
+                var manifestBytes = FileSafety.ReadMetadata(manifestJson, 4 * 1024 * 1024);
+                using var mDoc = JsonDocument.Parse(manifestBytes);
+                var guid = mDoc.RootElement.TryGetProperty("Guid", out var gEl) && gEl.ValueKind == JsonValueKind.String ? gEl.GetString() : null;
                 if (string.IsNullOrWhiteSpace(guid) || !HellForgePack.IsOurPack("pack." + guid))
                     return false;
+                var actualManifestSha = Convert.ToHexString(SHA256.HashData(manifestBytes.Span)).ToLowerInvariant();
+
                 using var bDoc = JsonDocument.Parse(FileSafety.ReadMetadata(beforeJson, 4 * 1024 * 1024));
                 if (!bDoc.RootElement.TryGetProperty("files", out var filesEl) || filesEl.ValueKind != JsonValueKind.Array)
                     return false;
+
+                var recorded = new Dictionary<string, (long Bytes, string Sha256)>(PlatformPaths.Comparer);
                 foreach (var item in filesEl.EnumerateArray())
                 {
-                    if (item.ValueKind == JsonValueKind.Object &&
-                        item.TryGetProperty("relative", out var relEl) &&
-                        string.Equals(relEl.GetString(), leaf, PlatformPaths.Comparison))
-                        return true;
-                    if (item.ValueKind == JsonValueKind.Object &&
-                        item.TryGetProperty("Relative", out var relUpperEl) &&
-                        string.Equals(relUpperEl.GetString(), leaf, PlatformPaths.Comparison))
-                        return true;
+                    if (item.ValueKind != JsonValueKind.Object) return false;
+                    string? rel = (item.TryGetProperty("relative", out var r1) && r1.ValueKind == JsonValueKind.String ? r1.GetString() : null)
+                               ?? (item.TryGetProperty("Relative", out var r2) && r2.ValueKind == JsonValueKind.String ? r2.GetString() : null);
+                    long? recBytes = item.TryGetProperty("bytes", out var b1) && b1.ValueKind == JsonValueKind.Number && b1.TryGetInt64(out var bv1) ? bv1
+                                   : item.TryGetProperty("Bytes", out var b2) && b2.ValueKind == JsonValueKind.Number && b2.TryGetInt64(out var bv2) ? bv2
+                                   : null;
+                    string? recSha = (item.TryGetProperty("sha256", out var s1) && s1.ValueKind == JsonValueKind.String ? s1.GetString() : null)
+                                  ?? (item.TryGetProperty("Sha256", out var s2) && s2.ValueKind == JsonValueKind.String ? s2.GetString() : null);
+                    if (string.IsNullOrWhiteSpace(rel) || recBytes is not >= 0 || string.IsNullOrWhiteSpace(recSha) || !FileSafety.IsSha256(recSha))
+                        return false;
+                    ValidateArtifactName(rel);
+                    if (!recorded.TryAdd(rel, (recBytes.Value, recSha)))
+                        return false;
                 }
-                return false;
+
+                if (!recorded.TryGetValue("manifest.json", out var manifestRec) ||
+                    manifestRec.Bytes != manifestBytes.Length ||
+                    !manifestRec.Sha256.Equals(actualManifestSha, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                int seenOnDisk = 0;
+                foreach (var entry in parent.EnumerateFileSystemInfos())
+                {
+                    if (entry is not FileInfo diskFile || (diskFile.Attributes & FileAttributes.ReparsePoint) != 0)
+                        return false;
+                    if (!recorded.TryGetValue(diskFile.Name, out var recEntry) || diskFile.Length != recEntry.Bytes)
+                        return false;
+                    seenOnDisk++;
+                }
+                if (seenOnDisk != recorded.Count || !recorded.TryGetValue(leaf, out var targetRec))
+                    return false;
+
+                return candidateInfo.Length == targetRec.Bytes &&
+                       (expectedSize == null || targetRec.Bytes == expectedSize.Value) &&
+                       (expectedSha256 == null || targetRec.Sha256.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase));
             }
 
             if (parent.Parent is { } modsRoot &&
                 (modsRoot.Attributes & FileAttributes.ReparsePoint) == 0 &&
                 modsRoot.Name.Equals("mods", StringComparison.OrdinalIgnoreCase) &&
-                HellForgePack.IsOurPack(parent.Name))
+                HellForgePack.IsOurPack(parent.Name) &&
+                HellForgePack.ReadStorageReceipt(parent.FullName) is { } modSel &&
+                string.Equals(HellForgePack.PackId(modSel.Mode), parent.Name, StringComparison.OrdinalIgnoreCase))
             {
-                return HellForgePack.ReadStorageReceipt(parent.FullName) is { } modSel &&
-                       modSel.Files.Any(f => string.Equals(f.Name, leaf, PlatformPaths.Comparison));
+                var manifestPath = Path.Combine(parent.FullName, "manifest.json");
+                if (!File.Exists(manifestPath)) return false;
+                FileSafety.RejectLink(manifestPath);
+                using var mDoc = JsonDocument.Parse(FileSafety.ReadMetadata(manifestPath, 4 * 1024 * 1024));
+                var guid = mDoc.RootElement.TryGetProperty("Guid", out var gEl) && gEl.ValueKind == JsonValueKind.String ? gEl.GetString() : null;
+                if (string.IsNullOrWhiteSpace(guid) || !string.Equals("pack." + guid, parent.Name, StringComparison.OrdinalIgnoreCase))
+                    return false;
+
+                var expectedFiles = modSel.Files.ToDictionary(f => f.Name, PlatformPaths.Comparer);
+                bool hasManifest = false;
+                bool hasReceipt = false;
+                foreach (var entry in parent.EnumerateFileSystemInfos())
+                {
+                    if (entry is not FileInfo file || (file.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+                    if (string.Equals(file.Name, "manifest.json", PlatformPaths.Comparison)) { hasManifest = true; continue; }
+                    if (string.Equals(file.Name, HellForgePack.ReceiptName, PlatformPaths.Comparison)) { hasReceipt = true; continue; }
+                    if (!expectedFiles.Remove(file.Name, out var payload) || file.Length != payload.Size)
+                        return false;
+                }
+                if (!hasManifest || !hasReceipt || expectedFiles.Count != 0)
+                    return false;
+
+                return modSel.Files.FirstOrDefault(f => string.Equals(f.Name, leaf, PlatformPaths.Comparison)) is { } modFile &&
+                       candidateInfo.Length == modFile.Size &&
+                       (expectedSize == null || modFile.Size == expectedSize.Value) &&
+                       (expectedSha256 == null || modFile.Sha256.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase));
             }
 
             if (parent.Parent is { } exportsRoot &&
                 (exportsRoot.Attributes & FileAttributes.ReparsePoint) == 0 &&
                 exportsRoot.Name.Equals("exports", StringComparison.OrdinalIgnoreCase) &&
-                HellForgePack.IsLauncherExport(parent.Name))
+                HellForgePack.IsLauncherExport(parent.Name) &&
+                HellForgePack.OwnedExport(parent, verifyPayloads: false) is { } expSel)
             {
-                return HellForgePack.ReadStorageReceipt(parent.FullName) is { } expSel &&
-                       expSel.Files.Any(f => string.Equals(f.Name, leaf, PlatformPaths.Comparison));
+                return expSel.Files.FirstOrDefault(f => string.Equals(f.Name, leaf, PlatformPaths.Comparison)) is { } expFile &&
+                       candidateInfo.Length == expFile.Size &&
+                       (expectedSize == null || expFile.Size == expectedSize.Value) &&
+                       (expectedSha256 == null || expFile.Sha256.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase));
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or ArgumentException or NotSupportedException)
@@ -739,55 +810,115 @@ public static partial class PackArtifactEngine
             string.Equals(ResolveVolumeKey(fullSource), ResolveVolumeKey(targetDir), StringComparison.Ordinal);
 
         bool attemptedHardLink = false;
-        if (canAttemptLink && ReadSnapshot(fullSource) is { } snapBefore)
+        if (canAttemptLink)
         {
-            var verifiedSha = await HashWithMetadataCacheAsync(fullSource, cache, ct, progress: null, expectedSha256).ConfigureAwait(false);
-            if (expectedSha256 != null && !string.Equals(verifiedSha, expectedSha256, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("Pack file hash mismatch during staging.");
-
-            await using var sourceGuard = new FileStream(
+            string? linkedVerifiedSha = null;
+            Pack.FileSnapshot? linkedReturnSnapshot = null;
+            await using (var sourceGuard = new FileStream(
                 fullSource,
                 FileMode.Open,
                 FileAccess.Read,
-                FileShare.ReadWrite,
-                1,
-                FileOptions.SequentialScan);
-            if (Pack.FileSnapshot.TryRead(sourceGuard.SafeFileHandle) is not { } snapPreLink ||
-                snapPreLink != snapBefore ||
-                snapPreLink.Length != expectedSize)
+                FileShare.Read,
+                BufferSize,
+                FileOptions.Asynchronous | FileOptions.SequentialScan))
             {
-                throw new InvalidDataException($"File changed during verification: {srcInfo.Name}.");
-            }
-
-            attemptedHardLink = true;
-            if (TryCreateNativeHardLink(fullSource, fullTarget))
-            {
-                onCreated?.Invoke(fullTarget);
-                if (setReadOnly)
-                    TryMarkReadOnly(fullTarget);
-
-                var postLinkHandleSnap = Pack.FileSnapshot.TryRead(sourceGuard.SafeFileHandle);
-                var snapTarget = ReadSnapshot(fullTarget);
-                var targetInfo = new FileInfo(fullTarget);
-                if (postLinkHandleSnap is not { } exactPostLink ||
-                    snapTarget is not { } linked ||
-                    !targetInfo.Exists ||
-                    targetInfo.Length != expectedSize ||
-                    linked != exactPostLink ||
-                    !snapBefore.MatchesInodeAndWriteTime(exactPostLink, expectedSize))
+                FileSafety.RejectLink(fullSource);
+                if (sourceGuard.Length != expectedSize ||
+                    ReadHandleSnapshot(fullSource, sourceGuard.SafeFileHandle) is not { } snapBefore ||
+                    snapBefore.Length != expectedSize)
                 {
-                    try { DeleteFileClearingReadOnly(fullTarget); } catch { }
                     throw new InvalidDataException($"File changed during verification: {srcInfo.Name}.");
                 }
 
-                RecordVerifiedFileInCache(fullSource, expectedSize, verifiedSha, cache);
-                RecordVerifiedFileInCache(fullTarget, expectedSize, verifiedSha, cache);
+                var lockedMeta = new FileInfo(fullSource);
+                lockedMeta.Refresh();
+                long mtime = lockedMeta.LastWriteTimeUtc.Ticks;
+                long ctime = lockedMeta.CreationTimeUtc.Ticks;
+                long nowTicks = DateTime.UtcNow.Ticks;
+                bool safeFromRacyWrite = mtime <= nowTicks - RacyGuardTicks && ctime <= nowTicks - RacyGuardTicks;
+
+                string verifiedSha;
+                if (cache != null &&
+                    safeFromRacyWrite &&
+                    CanReuseHash(snapBefore) &&
+                    cache.TryGetValue(fullSource, out var existing) &&
+                    existing.Snapshot == snapBefore &&
+                    existing.Size == expectedSize &&
+                    existing.LastWriteUtcTicks == mtime &&
+                    existing.CreationUtcTicks == ctime &&
+                    existing.VerifiedUtcTicks >= Math.Max(mtime, ctime) + RacyGuardTicks &&
+                    existing.VerifiedUtcTicks <= nowTicks &&
+                    FileSafety.IsSha256(existing.Sha256) &&
+                    (expectedSha256 == null || existing.Sha256.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase)))
+                {
+                    verifiedSha = existing.Sha256;
+                }
+                else
+                {
+                    sourceGuard.Position = 0;
+                    var hashBytes = await SHA256.HashDataAsync(sourceGuard, ct).ConfigureAwait(false);
+                    verifiedSha = Convert.ToHexString(hashBytes).ToLowerInvariant();
+                    if (ReadHandleSnapshot(fullSource, sourceGuard.SafeFileHandle) != snapBefore)
+                        throw new InvalidDataException($"File changed during verification: {srcInfo.Name}.");
+                }
+
+                if (expectedSha256 != null && !string.Equals(verifiedSha, expectedSha256, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Pack file hash mismatch during staging.");
+
+                attemptedHardLink = true;
+                if (TryCreateNativeHardLink(fullSource, fullTarget))
+                {
+                    onCreated?.Invoke(fullTarget);
+                    if (setReadOnly)
+                        TryMarkReadOnly(fullTarget);
+
+                    var postLinkHandleSnap = ReadHandleSnapshot(fullSource, sourceGuard.SafeFileHandle);
+                    var snapTarget = ReadSnapshot(fullTarget);
+                    var targetInfo = new FileInfo(fullTarget);
+                    if (postLinkHandleSnap is not { } exactPostLink ||
+                        snapTarget is not { } linked ||
+                        !targetInfo.Exists ||
+                        targetInfo.Length != expectedSize ||
+                        linked != exactPostLink ||
+                        !snapBefore.MatchesInodeAndWriteTime(exactPostLink, expectedSize))
+                    {
+                        try { DeleteFileClearingReadOnly(fullTarget); } catch { }
+                        throw new InvalidDataException($"File changed during verification: {srcInfo.Name}.");
+                    }
+
+                    // On Windows, FileShare.Read on sourceGuard kernel-blocks all FILE_WRITE_DATA / DELETE opens on the
+                    // shared FCB across verification, CreateHardLinkW, and post-link snapshot capture. On POSIX, where
+                    // FileShare.Read is advisory, rehash the locked stream after link creation and require a locked
+                    // sealing rehash (linkedReturnSnapshot = null) before trusting any post-link snapshot.
+                    if (!OperatingSystem.IsWindows())
+                    {
+                        sourceGuard.Position = 0;
+                        var postLinkSha = Convert.ToHexString(await SHA256.HashDataAsync(sourceGuard, ct).ConfigureAwait(false)).ToLowerInvariant();
+                        if (!string.Equals(postLinkSha, verifiedSha, StringComparison.OrdinalIgnoreCase))
+                        {
+                            try { DeleteFileClearingReadOnly(fullTarget); } catch { }
+                            throw new InvalidDataException($"File changed during verification: {srcInfo.Name}.");
+                        }
+                        linkedReturnSnapshot = null;
+                    }
+                    else
+                    {
+                        RecordVerifiedFileInCache(fullSource, expectedSize, verifiedSha, cache);
+                        RecordVerifiedFileInCache(fullTarget, expectedSize, verifiedSha, cache);
+                        linkedReturnSnapshot = exactPostLink;
+                    }
+                    linkedVerifiedSha = verifiedSha;
+                }
+                // Never delete fullTarget on failed TryCreateNativeHardLink: link creation did not succeed,
+                // so any existing destination belongs to another writer and CopyAndHashWithSnapshotAsync (CreateNew) will fail safely.
+            }
+
+            if (linkedVerifiedSha != null)
+            {
                 AfterCopyHandleClosedForTests?.Invoke(fullTarget);
                 onBytes?.Invoke(expectedSize);
-                return (verifiedSha, exactPostLink);
+                return (linkedVerifiedSha, linkedReturnSnapshot);
             }
-            // Never delete fullTarget on failed TryCreateNativeHardLink: link creation did not succeed,
-            // so any existing destination belongs to another writer and CopyAndHashWithSnapshotAsync (CreateNew) will fail safely.
         }
 
         if (attemptedHardLink)
@@ -1148,7 +1279,7 @@ public static partial class PackArtifactEngine
             if (file.Size <= 0 || existingOutputNames.Contains(file.Name)) continue;
             if (plan.Local.TryGetValue(file.Sha256, out var localSource) &&
                 !string.IsNullOrWhiteSpace(localSource) &&
-                IsManagedImmutableBlobSource(localSource) &&
+                IsManagedImmutableBlobSource(localSource, file.Size, file.Sha256) &&
                 string.Equals(ResolveVolumeKey(localSource), exportVol, StringComparison.Ordinal))
             {
                 linkableExportBytes = checked(linkableExportBytes + file.Size);
