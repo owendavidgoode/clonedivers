@@ -9523,8 +9523,9 @@ int main(int argc, char** argv)
             g_host_options_path[0] = '\0';
             ChaosTacticalRadioSetVolumePct(100);
 
-            /* 2. H3: Surviving non-promoted joiner (JOINER(Host A=1001) -> 1-tick 0 -> JOINER(Host B=2002))
-             *    resets stale host state while preserving mission takedown sequence & cooldowns, plus HOST -> SOLO immediate prune. */
+            /* 2. H3: Surviving non-promoted joiner enters HF_STATE_MISSION naturally (without manually seeding previous_host_peer!)
+             *    so ChaosUpdate's ResetMissionState() + post-reset capture records Host A=1001, survives a 1-tick 0 gap,
+             *    and immediately reconciles JOINER(Host B=2002) while preserving mission takedown sequence & cooldowns. */
             InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT, 10u);
             ResetMockCountersAndModState();
             if (g_arena_game) {
@@ -9532,12 +9533,14 @@ int main(int argc, char** argv)
                 memcpy(g_arena_game + CHAOS_LOCAL_USER_RVA, &uptr, sizeof uptr);
             }
             role = HF_SESSION_JOINER;
-            game_state = state = HF_STATE_MISSION;
+            state = HF_STATE_SHIP;
+            game_state = HF_STATE_MISSION;
             previous_role = 0u;
             previous_session_role = HF_SESSION_JOINER;
             uint64_t hp_a = 1001ULL, hp_zero = 0ULL, hp_b = 2002ULL;
             memcpy(g_mock_local_user_mem + offsetof(HfLocalUser, host_peer), &hp_a, sizeof hp_a);
-            previous_host_peer = hp_a;
+            Tick(self, 0.016f, NULL);
+            CHECK(state == HF_STATE_MISSION && previous_host_peer == hp_a);
 
             ChaosSharedState st_a = {0};
             st_a.magic = CHAOS_SYNC_MAGIC; st_a.version = CHAOS_SYNC_VERSION;

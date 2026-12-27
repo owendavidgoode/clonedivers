@@ -629,14 +629,20 @@ public static class HellForgePack
         // Both frontends choose a new GUID under exports for every attempt.
         return Path.Combine(parent.Name == "exports" ? parent.Parent!.FullName : parent.FullName, "appearance-downloads");
     }
+    internal static Action<string>? BeforeExportSealForTests { get; set; }
     static string CachedAsset(string cache, PackFile file) => FileSafety.Child(cache, file.Sha256.ToLowerInvariant() + ".partial");
     static async Task ExportFilesAsync(Plan plan, bool download, string cache, IProgress<string>? progress, CancellationToken ct, Action<string?, bool> writing,
         Func<string, long?> availableBytes, Func<PackFile, string, CancellationToken, Task>? downloadFile, IProgress<(long Done, long Total)>? bytes,
         Func<PackFile, string, IProgress<(long Done, long Total)>, CancellationToken, Task>? downloadWithProgress,
         IProgress<OperationProgress>? richProgress = null)
     {
-        var written = new List<(string TargetPath, string Hash)>();
+        var written = new List<(string TargetPath, string Hash, long Size, Pack.FileSnapshot? VerifiedSnapshot)>();
         var writtenGate = new object();
+        void RecordVerifiedTarget(string targetPath, string hash, long size)
+        {
+            var snap = Pack.FileSnapshot.ForCache(targetPath);
+            lock (writtenGate) written.Add((targetPath, hash, size, snap));
+        }
         var exported = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         int done = 0;
         long completedBytes = 0;
@@ -675,12 +681,14 @@ public static class HellForgePack
             if (file.Size == 0)
             {
                 var target = FileSafety.Child(plan.Output, file.Name);
-                writing(target, true);
-                await File.WriteAllBytesAsync(target, [], ct);
+                await using (new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    writing(target, true);
+                }
                 if (new FileInfo(target).Length != 0)
                     throw new InvalidDataException($"Export hash mismatch: {file.Name}");
+                RecordVerifiedTarget(target, PackFile.EmptySha, 0L);
                 writing(target, false);
-                lock (writtenGate) written.Add((target, PackFile.EmptySha));
                 exported.TryAdd(file.Sha256, target);
                 int nowDone = Interlocked.Increment(ref done);
                 ReportAggregate(Interlocked.Read(ref completedBytes), "Preparing cached pack files", $"Copying {file.Name}", nowDone);
@@ -701,7 +709,6 @@ public static class HellForgePack
             }
 
             var localTarget = FileSafety.Child(plan.Output, file.Name);
-            writing(localTarget, true);
             long baseDone = Interlocked.Read(ref completedBytes);
             long fileReported = 0;
             void ReportLocal(long value)
@@ -711,14 +718,14 @@ public static class HellForgePack
             }
 
             string actualSha = PackArtifactEngine.IsManagedImmutableBlobSource(localSource)
-                ? await PackArtifactEngine.LinkOrCopyVerifiedAsync(localSource, localTarget, file.Size, file.Sha256, hashCache, ct, ReportLocal, availableBytes: availableBytes)
-                : await PackArtifactEngine.CopyAndHashAsync(localSource, localTarget, file.Size, ct, ReportLocal);
+                ? await PackArtifactEngine.LinkOrCopyVerifiedAsync(localSource, localTarget, file.Size, file.Sha256, hashCache, ct, ReportLocal, availableBytes: availableBytes, onCreated: _ => writing(localTarget, true))
+                : await PackArtifactEngine.CopyAndHashAsync(localSource, localTarget, file.Size, ct, ReportLocal, onCreated: _ => writing(localTarget, true));
 
             if (new FileInfo(localTarget).Length != file.Size || !string.Equals(actualSha, file.Sha256, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"Export hash mismatch: {file.Name}");
 
+            RecordVerifiedTarget(localTarget, actualSha, file.Size);
             writing(localTarget, false);
-            lock (writtenGate) written.Add((localTarget, actualSha));
             exported.TryAdd(file.Sha256, localTarget);
             var afterFile = Interlocked.Add(ref completedBytes, file.Size);
             int curDone = Interlocked.Increment(ref done);
@@ -765,7 +772,6 @@ public static class HellForgePack
                     token.ThrowIfCancellationRequested();
                     var primary = targetsForHash[0];
                     var primaryTarget = FileSafety.Child(plan.Output, primary.Name);
-                    writing(primaryTarget, true);
                     string? cached = null;
                     int multiplier = targetsForHash.Length;
                     long groupTotalBytes = primary.Size * multiplier;
@@ -814,6 +820,7 @@ public static class HellForgePack
                             Size = delta.Size,
                             Sha256 = delta.Sha256
                         };
+                        bool createdPrimaryInDelta = false;
                         try
                         {
                             progress?.Report($"Patching {Math.Min(Volatile.Read(ref done) + 1, totalFiles)}/{totalFiles} via delta ({Pack.FormatBytes(delta.Size)} vs {Pack.FormatBytes(primary.Size)})");
@@ -836,7 +843,8 @@ public static class HellForgePack
                                 primary.Sha256,
                                 delta.BaseSha256,
                                 token,
-                                b => ReportGroupProgress(b, "Downloading Star Wars pack", $"Patching {primary.Name}"));
+                                b => ReportGroupProgress(b, "Downloading Star Wars pack", $"Patching {primary.Name}"),
+                                onCreated: _ => { createdPrimaryInDelta = true; writing(primaryTarget, true); });
                             deltaApplied = true;
                             break;
                         }
@@ -850,8 +858,12 @@ public static class HellForgePack
                         }
                         catch (Exception ex) when (ex is IOException or HttpRequestException or InvalidDataException or TimeoutException)
                         {
-                            try { PackArtifactEngine.DeleteFileClearingReadOnly(primaryTarget); }
-                            catch (Exception cleanupErr) when (cleanupErr is IOException or UnauthorizedAccessException) { }
+                            if (createdPrimaryInDelta)
+                            {
+                                try { PackArtifactEngine.DeleteFileClearingReadOnly(primaryTarget); }
+                                catch (Exception cleanupErr) when (cleanupErr is IOException or UnauthorizedAccessException) { }
+                                writing(primaryTarget, false);
+                            }
                         }
                         finally
                         {
@@ -883,7 +895,7 @@ public static class HellForgePack
 
                         if (new FileInfo(cached).Length != primary.Size)
                             throw new InvalidDataException($"Download hash mismatch: {primary.Name}");
-                        actualSha = await PackArtifactEngine.CopyAndHashAsync(cached, primaryTarget, primary.Size, token);
+                        actualSha = await PackArtifactEngine.CopyAndHashAsync(cached, primaryTarget, primary.Size, token, onCreated: _ => writing(primaryTarget, true));
                         if (!string.Equals(actualSha, primary.Sha256, StringComparison.OrdinalIgnoreCase))
                             throw new InvalidDataException($"Download hash mismatch: {primary.Name}");
                     }
@@ -891,20 +903,19 @@ public static class HellForgePack
                     if (new FileInfo(primaryTarget).Length != primary.Size || !string.Equals(actualSha, primary.Sha256, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidDataException($"Export hash mismatch: {primary.Name}");
 
+                    RecordVerifiedTarget(primaryTarget, actualSha, primary.Size);
                     writing(primaryTarget, false);
-                    lock (writtenGate) written.Add((primaryTarget, actualSha));
                     exported.TryAdd(primary.Sha256, primaryTarget);
 
                     for (int dupIdx = 1; dupIdx < targetsForHash.Length; dupIdx++)
                     {
                         var dup = targetsForHash[dupIdx];
                         var dupTarget = FileSafety.Child(plan.Output, dup.Name);
-                        writing(dupTarget, true);
-                        var dupSha = await PackArtifactEngine.CopyAndHashAsync(primaryTarget, dupTarget, dup.Size, token);
+                        var dupSha = await PackArtifactEngine.CopyAndHashAsync(primaryTarget, dupTarget, dup.Size, token, onCreated: _ => writing(dupTarget, true));
                         if (new FileInfo(dupTarget).Length != dup.Size || !string.Equals(dupSha, dup.Sha256, StringComparison.OrdinalIgnoreCase))
                             throw new InvalidDataException($"Export hash mismatch: {dup.Name}");
+                        RecordVerifiedTarget(dupTarget, dupSha, dup.Size);
                         writing(dupTarget, false);
-                        lock (writtenGate) written.Add((dupTarget, dupSha));
                     }
 
                     // Only this asset is known to be complete. Other hashes can belong to paused selections.
@@ -937,22 +948,66 @@ public static class HellForgePack
                 receiptFile.Flush(flushToDisk: true);
             }
             ct.ThrowIfCancellationRequested();
-            File.Move(receiptTemp, receiptPath, overwrite: true);
+            BeforeExportSealForTests?.Invoke(plan.Output);
 
-            // Seal immutable payload blobs in this receipted export as ReadOnly and capture post-seal FileSnapshots.
-            foreach (var (targetPath, _) in written)
-                PackArtifactEngine.TryMarkReadOnly(targetPath);
+            // Confirm every verified payload blob still has the exact verified FileSnapshot (inode/FileId, size,
+            // timestamps, and USN) before publishing receipt.json or recording its digest in artifact-hashes-v1.json.
+            var verifiedStamps = new List<(string FullPath, PackArtifactEngine.CachedArtifactStamp Stamp)>(written.Count);
+            var verifiedTicks = DateTime.UtcNow.Ticks;
+            foreach (var (targetPath, hash, expectedSize, verifiedSnap) in written)
+            {
+                FileSafety.RejectLink(targetPath);
+                var info = new FileInfo(targetPath);
+                info.Refresh();
+                if (!info.Exists || info.Length != expectedSize)
+                    throw new InvalidDataException($"Export file changed before receipt sealing: {Path.GetFileName(targetPath)}");
+
+                var preSealSnap = Pack.FileSnapshot.ForCache(targetPath);
+                Pack.FileSnapshot? postSealSnap;
+                if (verifiedSnap is { } expectedSnap)
+                {
+                    if (preSealSnap is not { } observedPreSeal || observedPreSeal != expectedSnap)
+                        throw new InvalidDataException($"Export file changed before receipt sealing: {Path.GetFileName(targetPath)}");
+                    PackArtifactEngine.TryMarkReadOnly(targetPath);
+                    info.Refresh();
+                    postSealSnap = Pack.FileSnapshot.ForCache(targetPath);
+                    if (!info.Exists || info.Length != expectedSize || postSealSnap is not { } observedPostSeal ||
+                        observedPostSeal.Volume != expectedSnap.Volume ||
+                        observedPostSeal.IdLow != expectedSnap.IdLow ||
+                        observedPostSeal.IdHigh != expectedSnap.IdHigh ||
+                        observedPostSeal.Length != expectedSize ||
+                        observedPostSeal.Written != expectedSnap.Written ||
+                        observedPostSeal.WriteNanos != expectedSnap.WriteNanos)
+                    {
+                        throw new InvalidDataException($"Export file changed during receipt sealing: {Path.GetFileName(targetPath)}");
+                    }
+                }
+                else
+                {
+                    var rehashed = await PackArtifactEngine.HashFileAsync(targetPath, ct);
+                    if (!string.Equals(rehashed, hash, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException($"Export file changed before receipt sealing: {Path.GetFileName(targetPath)}");
+                    PackArtifactEngine.TryMarkReadOnly(targetPath);
+                    info.Refresh();
+                    postSealSnap = Pack.FileSnapshot.ForCache(targetPath);
+                }
+
+                verifiedStamps.Add((
+                    info.FullName,
+                    new PackArtifactEngine.CachedArtifactStamp(info.Length, info.LastWriteTimeUtc.Ticks, info.CreationTimeUtc.Ticks, hash, verifiedTicks)
+                    {
+                        Snapshot = postSealSnap
+                    }));
+            }
+
+            File.Move(receiptTemp, receiptPath, overwrite: true);
 
             if (cacheFile != null)
             {
-                // Use the post-seal observations, never re-label a later replacement with our hash.
-                var verified = DateTime.UtcNow.Ticks;
-                foreach (var (targetPath, hash) in written)
+                foreach (var (fullPath, stamp) in verifiedStamps)
                 {
-                    var info = new FileInfo(targetPath);
-                    info.Refresh();
-                    hashCache[info.FullName] = new(info.Length, info.LastWriteTimeUtc.Ticks, info.CreationTimeUtc.Ticks, hash, verified)
-                        { Snapshot = Pack.FileSnapshot.ForCache(targetPath) };
+                    if (stamp.Snapshot is { } snap && Pack.FileSnapshot.ForCache(fullPath) == snap)
+                        hashCache[fullPath] = stamp;
                 }
                 PackArtifactEngine.SaveHashCache(cacheFile, hashCache);
             }

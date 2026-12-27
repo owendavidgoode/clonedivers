@@ -238,6 +238,73 @@ internal static class V29FeaturesTests
             "LinkOrCopyVerifiedAsync never deletes a competing writer's destination file when native hardlink creation fails");
         File.Delete(competingTarget);
 
+        // End-to-end ExportAsync competing-writer test: outer catch cleanup MUST NOT delete a file owned by another writer!
+        var competingExportDir = Path.Combine(prefetchRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
+        var competingExportTarget = Path.Combine(competingExportDir, files[0].Name);
+        var competingExportPlan = new HellForgePack.Plan(
+            selection with { Files = [files[0]] },
+            competingExportDir,
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [files[0].Sha256] = firstExportedBlob });
+        bool exportCompetingRefused = false;
+        PackArtifactEngine.HardLinkOverrideForTests = (_, dst) =>
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
+            File.WriteAllBytes(dst, competingBytes);
+            return false;
+        };
+        try
+        {
+            await HellForgePack.ExportAsync(
+                competingExportPlan,
+                download: false,
+                progress: null,
+                ct: CancellationToken.None,
+                availableBytes: _ => long.MaxValue);
+        }
+        catch (IOException) { exportCompetingRefused = true; }
+        finally { PackArtifactEngine.HardLinkOverrideForTests = null; }
+        check(exportCompetingRefused &&
+              File.Exists(competingExportTarget) &&
+              File.ReadAllBytes(competingExportTarget).SequenceEqual(competingBytes),
+            "HellForgePack.ExportAsync outer failure cleanup never deletes a competing writer's file");
+        HellForgePack.DeleteStorageFolder(prefetchRoot, competingExportDir);
+
+        // Same-size file replacement between verification and export sealing MUST fail closed and never poison artifact-hashes-v1.json!
+        var tamperExportDir = Path.Combine(prefetchRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
+        var tamperTarget = Path.Combine(tamperExportDir, files[1].Name);
+        var tamperReplacement = Encoding.ASCII.GetBytes("TAMPER-" + new string('Z', (int)files[1].Size - 7));
+        var tamperPlan = new HellForgePack.Plan(
+            selection with { Files = [files[1]] },
+            tamperExportDir,
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [files[1].Sha256] = steamCommonFile });
+        bool tamperDetected = false;
+        HellForgePack.BeforeExportSealForTests = outDir =>
+        {
+            var victim = Path.Combine(outDir, files[1].Name);
+            var tmp = victim + ".swap";
+            File.WriteAllBytes(tmp, tamperReplacement);
+            PackArtifactEngine.ClearReadOnlyIfPresent(victim);
+            File.Move(tmp, victim, overwrite: true);
+        };
+        try
+        {
+            await HellForgePack.ExportAsync(
+                tamperPlan,
+                download: false,
+                progress: null,
+                ct: CancellationToken.None,
+                availableBytes: _ => long.MaxValue);
+        }
+        catch (InvalidDataException) { tamperDetected = true; }
+        finally { HellForgePack.BeforeExportSealForTests = null; }
+        var postTamperCache = PackArtifactEngine.LoadHashCache(Path.Combine(prefetchRoot, PackArtifactEngine.HashCacheFileName));
+        check(tamperDetected &&
+              !File.Exists(Path.Combine(tamperExportDir, HellForgePack.ReceiptName)) &&
+              !postTamperCache.ContainsKey(Path.GetFullPath(tamperTarget)),
+            "HellForgePack.ExportAsync rejects same-size replacement before sealing and never certifies replaced content in hash cache");
+        if (Directory.Exists(tamperExportDir))
+            HellForgePack.DeleteStorageFolder(prefetchRoot, tamperExportDir);
+
         // Cancelled export retaining hardlinks in .clonedivers-resume must preserve ReadOnly on surviving source blob
         var cancelExportDir = Path.Combine(prefetchRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
         var cancelPlan = new HellForgePack.Plan(
@@ -346,7 +413,7 @@ internal static class V29FeaturesTests
 
         // Strict rejection of PII, Steam64 IDs, IPv4, paths, unchecksummed codes, and single-field CRC-16 mutations
         var validSample = SquadFingerprint.EncodeSquadLoadoutCode(
-            matchHash: "r34-dd3d",
+            matchHash: "r34-2142",
             optionalMask: "7ff",
             mode: "clonedivers",
             deltaSquad: false,
@@ -369,14 +436,14 @@ internal static class V29FeaturesTests
             validSample.Replace("-cw-", "-uk-", StringComparison.Ordinal), // mutated theater rejected by CRC-16
             validSample.Replace("-std:", "-arc:", StringComparison.Ordinal), // mutated director rejected by CRC-16
             validSample[..^1], // truncated CRC rejected
-            "cd28:r34-dd3d:7ff:cln-5-cw-std:0000",
+            "cd28:r34-2142:7ff:cln-5-cw-std:0000",
             "cd29:76561198000000000:7ff:cln-5-cw-std:0000",
             "cd29:198.51.100.12:7ff:cln-5-cw-std:0000",
             "cd29:C:\\Users\\Owen:7ff:cln-5-cw-std:0000",
-            "cd29:r34-dd3d:zz:cln-5-cw-std:0000",
-            "cd29:r34-dd3d:7ff:cln-2-cw-std:0000", // 0x2 is an invalid 4-bit enemy/squid bit pattern
-            "cd29:r34-dd3d:7ff:cln-5-invalid-std:0000",
-            "cd29:r34-dd3d:7ff:cln-5-cw-cheater:0000"
+            "cd29:r34-2142:zz:cln-5-cw-std:0000",
+            "cd29:r34-2142:7ff:cln-2-cw-std:0000", // 0x2 is an invalid 4-bit enemy/squid bit pattern
+            "cd29:r34-2142:7ff:cln-5-invalid-std:0000",
+            "cd29:r34-2142:7ff:cln-5-cw-cheater:0000"
         })
         {
             check(!SquadFingerprint.TryDecodeSquadLoadoutCode(bad, out _),

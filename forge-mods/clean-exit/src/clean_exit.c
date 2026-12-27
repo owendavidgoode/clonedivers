@@ -4289,7 +4289,7 @@ static void PollFlightCoopAndWorldState(HfMod *mod, const HfApi *hf, uint32_t cu
                     g_flight_remote_none_ticks = 0u;
                 } else if (hkind == FR_HOST_NONE && g_flight_last_remote_cookie != 0ULL) {
                     if (g_flight_remote_none_ticks < 255u) ++g_flight_remote_none_ticks;
-                    if (g_flight_remote_none_ticks > 8u) {
+                    if (g_flight_remote_none_ticks > 1u) {
                         g_flight_last_remote_cookie = 0ULL;
                     }
                 }

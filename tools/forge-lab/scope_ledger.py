@@ -408,14 +408,14 @@ R33_PINS = {
 }
 R34_PINS = {
     "clonedivers.clean-exit": (
-        "0.3.10", "7abb051232391a9d3bd71f8c5b025d3021e56379505ffdcb690afd5688c40e0b",
-        "4712aae74051c0a4727269e35da85086011daa7410e29398eef524c2c8f787fb"),
+        "0.3.10", "396ba048c644e781a4575bb53762fb405ed4c971c0c239e00a054a9e2ccf6960",
+        "24c083e31566890587ad159bc345574c646e5cdd228486ba357266207520e932"),
     "clonedivers.titanfall-walker-hud": (
         "0.2.2", "7fd8a9ed723aca863b8bbe43e5bfb263dd812a4314032640ed768461c6400e5f",
         "2fd763f2ab9bd37356137d486aae98c4194897620f561f414bf6cd2bea34f579"),
     "clonedivers.chaos-invasions": (
-        "0.5.108", "d5107c5b79450838fe0a9bbccb75c74034d23ff1ef01ef8988eb2c41d284800f",
-        "2fabacadd37321128b70ecb18cd24edb198a271464cac5a67b70b8477fdeb147"),
+        "0.5.108", "7d3fc3466fc97e90fd7fac8bf6abb6ccabfaf07c874cb6a15e94e2ee1815ab1f",
+        "b3ad5e8c289d1f01de1c8dc7fa37a4ae10d27b97fbd8af620b696e14015d9941"),
     "clonedivers.starwars-localization": (
         "0.2.26", "7bb26c27032662f103d978b50edda670f1ce705ba5e82c32da104f5b27e96227",
         "7c185a80957513c90828e5ef78f50d845487cbd65df09cb667738602b954e026"),

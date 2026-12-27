@@ -680,7 +680,7 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
     {
         keep = Path.TrimEndingDirectorySeparator(Path.GetFullPath(keep));
         foreach (var stale in new DirectoryInfo(cache).EnumerateDirectories("linux-*").Where(d => d.FullName != keep).OrderByDescending(d => d.LastWriteTimeUtc).Skip(others))
-            try { FileSafety.RejectLink(stale.FullName); PackArtifactEngine.ClearReadOnlyInDirectory(stale.FullName); Directory.Delete(stale.FullName, true); }
+            try { PackArtifactEngine.DeleteDirectoryPreservingHardLinks(stale.FullName); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { } // pruning never fails an applied pack
     }
     internal async Task PrepareAppearanceAsync(HellForgePack.Plan? plan, bool allowDownloads, IProgress<string>? progress = null, CancellationToken ct = default, IProgress<OperationProgress>? richProgress = null)

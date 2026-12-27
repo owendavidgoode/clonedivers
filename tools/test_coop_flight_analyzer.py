@@ -359,13 +359,49 @@ class TestVerifiedCallSitesAgainstWorktree(unittest.TestCase):
                 self.assertTrue(src_path.exists(), f"Missing primary file: {src_path}")
                 text = cfa.read_game_text_file(src_path)
                 lines = text.splitlines()
-                self.assertGreaterEqual(len(lines), 1, f"Empty primary file in {cs.file}")
-                fn_token = cs.function.split(" ", 1)[0]
+                self.assertGreaterEqual(len(lines), cs.line, f"Line {cs.line} out of bounds in {cs.file}")
+                fn_token = "/admin/squad" if "(/admin/squad)" in cs.function else cs.function.split(" ", 1)[0]
+                lo = max(0, cs.line - 3)
+                hi = min(len(lines), cs.line + 2)
+                window = "\n".join(lines[lo:hi])
                 self.assertIn(
                     fn_token,
-                    text,
-                    f"Expected function `{fn_token}` in {cs.file}",
+                    window,
+                    f"Expected `{fn_token}` at {cs.file}:{cs.line}, got window:\n{window}",
                 )
+
+    def test_v29_r34_version_gating_avoids_superseded_pre_v29_diagnoses(self) -> None:
+        v29_migration = {
+            "runId": "r34-3p-handoff",
+            "launcher_version": "2.9.0",
+            "match_hash": "r34-abcd",
+            "exitCode": 0,
+            "log_tail": (
+                "clean-exit flight_recorder: trig=lobby_drop(w4,MN,J,p2,bk0) "
+                "ph=MNw3,J,p2 gt=3000 t=3000 g=0 bc=HS(R>M)-15ms|PR(3>2)-10ms|DR(4)-0ms"
+            ),
+        }
+        reports = cfa.analyze_any(v29_migration)
+        assert isinstance(reports, list)
+        ev_join = " ".join(reports[0].matches[0].evidence)
+        self.assertIn("CHAOS_UPSTREAM_HOST_CHANGED", ev_join)
+        self.assertNotIn("HandleHostMigration` never ran", ev_join)
+
+        v29_ship = {
+            "runId": "r34-ship-pool",
+            "launcher_version": "2.9.0",
+            "match_hash": "r34-abcd",
+            "exitCode": 0,
+            "log_tail": (
+                "clean-exit flight_recorder: trig=abnormal_teardown(pool_timeout,252ms) "
+                "ph=SHw1,H,p3 gt=1100 t=1100 g=bk1 bc=PR(1>3)-900ms|BK(T4)-0ms"
+            ),
+        }
+        ship_rep = cfa.analyze_any(v29_ship)
+        assert isinstance(ship_rep, list)
+        ship_match = {m.signature: m for m in ship_rep[0].matches}["ship_join_package_stall"]
+        self.assertNotIn("renderCloseActive=1", " ".join(ship_match.evidence))
+        self.assertNotIn("without HF_STATE_SHIP worker wakes", ship_match.summary)
 
     @unittest.skipUnless(WT_V28_ROOT.exists(), "wt-v28 read-only reference worktree not present")
     def test_exact_interior_hazard_lines_match_wt_v28(self) -> None:

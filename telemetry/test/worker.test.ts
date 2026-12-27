@@ -984,5 +984,109 @@ test('v2.9 pacing_cohorts & H2 recent_abnormal_sessions aggregate 30d stutter/Ou
     1,
     'single OutOfVram crash must not be duplicated across director cohorts',
   );
+
+  // Cross-mode director isolation + unmatched cohort fallback:
+  // 1) Player 'Tarkin' runs Empire/High/Standard (>=120s), then Clonedivers/High/Campaign-Arc (>=120s),
+  //    then hits an Empire/High OutOfVram crash -> must attribute to Empire/High/Standard (1), never drop to 0!
+  // 2) Player 'Grievous' hits an OutOfVram crash on Empire/Low with NO >=120s session cohort ->
+  //    must emit an explicit unmatched fallback cohort row (session_count=0, vram_crash_count=1)!
+  for (const s of [
+    {
+      player: 'Tarkin',
+      launcherVersion: '2.9.0',
+      mode: 'Empire',
+      perfTier: 'High',
+      directorMode: 'standard',
+      durationSec: 240,
+      exitCode: 0,
+      avgFps: 78.0,
+      low1Fps: 56.0,
+      statusSummary: 'Empire standard run',
+    },
+    {
+      player: 'Tarkin',
+      launcherVersion: '2.9.0',
+      mode: 'Clonedivers',
+      perfTier: 'High',
+      directorMode: 'campaign-arc',
+      durationSec: 260,
+      exitCode: 0,
+      avgFps: 72.0,
+      low1Fps: 49.0,
+      statusSummary: 'Clonedivers campaign run',
+    },
+  ]) {
+    const r = await worker.fetch(new Request('https://telemetry.test/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(s),
+    }), env);
+    assert.equal(r.status, 200);
+  }
+  raw.prepare("UPDATE squad_sessions SET received_utc = ? WHERE player = 'Tarkin' AND LOWER(mode) = 'empire'")
+    .run(new Date(Date.now() - 30_000).toISOString());
+  raw.prepare("UPDATE squad_sessions SET received_utc = ? WHERE player = 'Tarkin' AND LOWER(mode) = 'clonedivers'")
+    .run(new Date(Date.now() - 10_000).toISOString());
+
+  for (const cr of [
+    {
+      player: 'Tarkin',
+      launcherVersion: '2.9.0',
+      mode: 'Empire',
+      perfTier: 'High',
+      exitCode: 1,
+      crashClass: 'OutOfVram',
+      summary: 'Empire High VRAM exhaustion after switching back from Clonedivers',
+    },
+    {
+      player: 'Grievous',
+      launcherVersion: '2.9.0',
+      mode: 'Empire',
+      perfTier: 'Low',
+      exitCode: 1,
+      crashClass: 'OutOfVram',
+      summary: 'First-drop VRAM crash before any >=2m session existed',
+    },
+  ]) {
+    const r = await worker.fetch(new Request('https://telemetry.test/crash', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cr),
+    }), env);
+    assert.equal(r.status, 200);
+  }
+
+  const adminAfterCrossMode = await (await worker.fetch(new Request('https://telemetry.test/admin/squad', {
+    headers: { Authorization: 'Bearer ' + ADMIN },
+  }), env)).json() as {
+    pacing_cohorts: Array<{
+      mode: string;
+      perf_tier: string;
+      director_mode: string;
+      session_count: number;
+      avg_fps_mean: number | null;
+      low1_fps_mean: number | null;
+      severe_stutter_count: number;
+      vram_crash_count: number;
+    }>;
+  };
+  const empHighStd = adminAfterCrossMode.pacing_cohorts.find(
+    c => c.mode === 'empire' && c.perf_tier === 'high' && c.director_mode === 'standard',
+  );
+  assert.ok(empHighStd, 'Empire/High/Standard cohort must exist');
+  assert.equal(empHighStd.vram_crash_count, 1, 'Empire/High VRAM crash after Clonedivers/High/Campaign session must attribute to Empire/High/Standard');
+
+  const empLowFallback = adminAfterCrossMode.pacing_cohorts.find(
+    c => c.mode === 'empire' && c.perf_tier === 'low' && c.director_mode === 'standard',
+  );
+  assert.ok(empLowFallback, 'unmatched Empire/Low VRAM crash must surface an explicit fallback cohort');
+  assert.equal(empLowFallback.session_count, 0);
+  assert.equal(empLowFallback.avg_fps_mean, null);
+  assert.equal(empLowFallback.vram_crash_count, 1);
+  assert.equal(
+    adminAfterCrossMode.pacing_cohorts.reduce((sum, c) => sum + c.vram_crash_count, 0),
+    3,
+    'every 30d OutOfVram crash must be accounted for exactly once across pacing_cohorts',
+  );
 });
 

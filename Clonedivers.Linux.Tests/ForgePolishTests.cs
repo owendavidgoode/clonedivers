@@ -249,7 +249,7 @@ internal static class ForgePolishTests
         await player.RefreshAsync(allowImport: false);
         ulong allOnMask = (1UL << optIds.Count) - 1UL;
         await host.MatchSquadHostAsync(new Clonedivers.Ui.ForgeSquadMemberState(
-            "Owen", "empire", "r34-dd3d", allOnMask.ToString("x"), "standard", AppInfo.Version, "playing", "2026-12-27T20:01:00Z"));
+            "Owen", "empire", "r34-2142", allOnMask.ToString("x"), "standard", AppInfo.Version, "playing", "2026-12-27T20:01:00Z"));
         var ops = (ForgeOperations)typeof(LinuxForgeHost).GetField("operations", flags)!.GetValue(host)!;
         check(ops.Error != null && ops.Error.Contains(HellForgePreset.DoubledStratagems, StringComparison.Ordinal),
             "LinuxForgeHost.MatchSquadHostAsync surfaces missing required host gameplay mod instead of silently claiming Matched");

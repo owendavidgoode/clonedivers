@@ -8,7 +8,7 @@
 
 Close the launcher and game. Install `Clonedivers-linux-x64.deb` or extract all of `Clonedivers-linux-x64.tar.gz`. Keep `forge/` beside `clonedivers` so the launcher and `HellForge.Launcher.ClonediversBridge` update together. Use the separate Forge installation and its dedicated Proton prefix.
 
-Use **Set up mode** or **Update & Launch** to prepare the selected mode. Compare Squad Match Codes before joining (default **`r34-dd3d`**), click **Match Host** on the Home **SQUAD ONLINE** strip when Squad Lobby presence is enabled in Settings, or paste a CRC-16-verified `cd29:...` **Squad Loadout Code** offline. Setup respects optional mods you turned off or removed. Required companions still follow the selected mode. Restart the game after toggling Doubled Stratagems.
+Use **Set up mode** or **Update & Launch** to prepare the selected mode. Compare Squad Match Codes before joining (default **`r34-2142`**), click **Match Host** on the Home **SQUAD ONLINE** strip when Squad Lobby presence is enabled in Settings, or paste a CRC-16-verified `cd29:...` **Squad Loadout Code** offline. Setup respects optional mods you turned off or removed. Required companions still follow the selected mode. Restart the game after toggling Doubled Stratagems.
 
 Version `2.9.0` ships compacted **Clones `2026.12.27-r56`** (`-885.8 MB` cold download) and **Empire `2026.12.27-r75`** (`-3.03 GB` cold download) appearance packs with sub-megabyte `CDELTA1` delta upgrades from `2.8.0` (`226.6 KB` Clones / `345.8 KB` Empire), **4-stream parallel downloads** with digest-verified same-volume POSIX **hardlink staging**, offline **`cd29:...` Squad Loadout Codes** (and full theater + enemy-roster sync in **Match Host**), live 2-second **Tactical Radio Volume** (`25`–`150%`, plus instant mute toggle), **Walker Cockpit** (`15`–`100%` visor opacity, `1P Canopy` / `3P Tactical` view, and custom toggle key), and **Melee Sidearm** selection in Customize, plus proactive frame-pacing step-down recommendations after stutter or VRAM-spillover sessions.
 
@@ -24,9 +24,9 @@ Chaos Invasions `0.5.108` reconciles joiner upstream-host (`host_peer`) changes 
 
 Windows, Linux and the Linux controller use `2.9.0`. Both platforms target the separate game build `25480438` with HellForge `0.5.0-beta`, engine `0.1.58` and SDK `20`.
 
-The default `build25480438-r34` catalog has **19 downloads** (8 required and 11 optional defaults), **9,037,849 bytes** and 22 load-order entries before the appearance pack. The appearance packs are Clones `2026.12.27-r56` and Empire `2026.12.27-r75`.
+The default `build25480438-r34` catalog has **19 downloads** (8 required and 11 optional defaults), **9,037,852 bytes** and 22 load-order entries before the appearance pack. The appearance packs are Clones `2026.12.27-r56` and Empire `2026.12.27-r75`.
 
-The launcher gets 13 ZIPs (2,089,986 bytes) from `forge-mods-2026-12-27-r34` and four from earlier Clonedivers releases. Smarter Guard Dogs & Sentries 5.2.0 and Bingus Shared Loader v20 download directly from their authors.
+The launcher gets 13 ZIPs (2,089,989 bytes) from `forge-mods-2026-12-27-r34` and four from earlier Clonedivers releases. Smarter Guard Dogs & Sentries 5.2.0 and Bingus Shared Loader v20 download directly from their authors.
 
 Eight archives changed since 2.5.4 (r28), including four updated since 2.8.0 (r33).
 

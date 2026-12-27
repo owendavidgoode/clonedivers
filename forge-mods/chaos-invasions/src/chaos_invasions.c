@@ -12764,8 +12764,8 @@ static void ChaosUpdate(HfMod* mod, float dt, void* user)
             state = now;
             previous_role = host;
             previous_session_role = session_role;
-            previous_host_peer = (!host && in_flow_now && cur_host_peer != 0ULL) ? cur_host_peer : 0ULL;
             ResetMissionState();
+            previous_host_peer = (!host && in_flow_now && cur_host_peer != 0ULL) ? cur_host_peer : 0ULL;
             if (now == HF_STATE_PREPARE_SHIP && prev_state != HF_STATE_PREPARE_SHIP &&
                 g_ship_release_retries && g_ship_release_delay < CHAOS_PREPARE_SHIP_RELEASE_SETTLE_S) {
                 g_ship_release_delay = CHAOS_PREPARE_SHIP_RELEASE_SETTLE_S;

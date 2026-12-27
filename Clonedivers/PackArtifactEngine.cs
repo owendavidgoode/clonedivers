@@ -232,9 +232,11 @@ public static partial class PackArtifactEngine
             fileFlagBackupSemantics,
             IntPtr.Zero);
 
-        bool restoreSharedReadOnly = !handle.IsInvalid &&
-            GetFileInformationByHandle(handle, out var info) &&
-            info.NumberOfLinks > 1;
+        if (handle.IsInvalid)
+            throw new IOException($"Unable to inspect link count before deleting read-only file '{path}' (Win32 error {Marshal.GetLastWin32Error()}).");
+        if (!GetFileInformationByHandle(handle, out var info))
+            throw new IOException($"Unable to query file handle metadata before deleting read-only file '{path}' (Win32 error {Marshal.GetLastWin32Error()}).");
+        bool restoreSharedReadOnly = info.NumberOfLinks > 1;
 
         var cleared = attrs & ~FileAttributes.ReadOnly;
         File.SetAttributes(path, cleared == 0 ? FileAttributes.Normal : cleared);
@@ -250,9 +252,34 @@ public static partial class PackArtifactEngine
                 {
                     FileAttributes = (uint)(attrs | FileAttributes.ReadOnly)
                 };
-                _ = SetFileInformationByHandle(handle, 0 /* FileBasicInfo */, ref restore, (uint)Marshal.SizeOf<Win32FileBasicInfo>());
+                if (!SetFileInformationByHandle(handle, 0 /* FileBasicInfo */, ref restore, (uint)Marshal.SizeOf<Win32FileBasicInfo>()))
+                    throw new IOException($"Failed to restore read-only protection on shared hardlink '{path}' (Win32 error {Marshal.GetLastWin32Error()}).");
             }
         }
+    }
+
+    public static void DeleteDirectoryPreservingHardLinks(string? folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder) || IsSteamAppsCommonPath(folder) || !Directory.Exists(folder)) return;
+        var root = Path.GetFullPath(folder);
+        FileSafety.RejectLink(root);
+        var dirs = new List<string> { root };
+        var files = new List<string>();
+        for (int i = 0; i < dirs.Count; i++)
+        {
+            var cur = dirs[i];
+            FileSafety.RejectLink(cur);
+            foreach (var entry in Directory.EnumerateFileSystemEntries(cur))
+            {
+                FileSafety.RejectLink(entry);
+                if (Directory.Exists(entry)) dirs.Add(entry);
+                else files.Add(entry);
+            }
+        }
+        foreach (var file in files)
+            DeleteFileClearingReadOnly(file);
+        for (int i = dirs.Count - 1; i >= 0; i--)
+            Directory.Delete(dirs[i], recursive: false);
     }
 
     public static void ClearReadOnlyInDirectory(string? folder)
@@ -407,7 +434,8 @@ public static partial class PackArtifactEngine
         string target,
         long expectedSize,
         CancellationToken ct = default,
-        Action<long>? onBytes = null)
+        Action<long>? onBytes = null,
+        Action<string>? onCreated = null)
     {
         FileSafety.RejectLink(source);
         await using var input = new FileStream(
@@ -427,6 +455,7 @@ public static partial class PackArtifactEngine
             FileShare.None,
             BufferSize,
             FileOptions.Asynchronous | FileOptions.SequentialScan);
+        onCreated?.Invoke(target);
 
         if (expectedSize == 0)
         {
@@ -490,7 +519,8 @@ public static partial class PackArtifactEngine
         CancellationToken ct = default,
         Action<long>? onBytes = null,
         bool setReadOnly = true,
-        Func<string, long?>? availableBytes = null)
+        Func<string, long?>? availableBytes = null,
+        Action<string>? onCreated = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
         ArgumentException.ThrowIfNullOrWhiteSpace(target);
@@ -522,7 +552,10 @@ public static partial class PackArtifactEngine
         {
             if (expectedSha256 != null && !string.Equals(expectedSha256, PackFile.EmptySha, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Pack file hash mismatch during staging.");
-            await using (new FileStream(fullTarget, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+            await using (new FileStream(fullTarget, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                onCreated?.Invoke(fullTarget);
+            }
             if (setReadOnly && !IsSteamAppsCommonPath(fullTarget))
                 TryMarkReadOnly(fullTarget);
             onBytes?.Invoke(0);
@@ -548,6 +581,7 @@ public static partial class PackArtifactEngine
             attemptedHardLink = true;
             if (TryCreateNativeHardLink(fullSource, fullTarget))
             {
+                onCreated?.Invoke(fullTarget);
                 var snapTarget = ReadSnapshot(fullTarget);
                 var targetInfo = new FileInfo(fullTarget);
                 if (snapTarget is not { } linked ||
@@ -584,7 +618,7 @@ public static partial class PackArtifactEngine
                 throw new IOException($"Not enough space for fallback pack copy of {srcInfo.Name}: {Pack.FormatBytes(fallbackCopyNeeded)} needed, {Pack.FormatBytes(Math.Max(0L, freeForFallback))} available.");
         }
 
-        var copiedSha = await CopyAndHashAsync(fullSource, fullTarget, expectedSize, ct, onBytes).ConfigureAwait(false);
+        var copiedSha = await CopyAndHashAsync(fullSource, fullTarget, expectedSize, ct, onBytes, onCreated).ConfigureAwait(false);
         if (expectedSha256 != null && !string.Equals(copiedSha, expectedSha256, StringComparison.OrdinalIgnoreCase))
         {
             try { DeleteFileClearingReadOnly(fullTarget); }
@@ -1034,7 +1068,8 @@ public static partial class PackArtifactEngine
         string expectedTargetSha256,
         string? expectedBaseSha256 = null,
         CancellationToken ct = default,
-        Action<long>? onBytes = null)
+        Action<long>? onBytes = null,
+        Action<string>? onCreated = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(basePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(deltaPath);
@@ -1229,6 +1264,7 @@ public static partial class PackArtifactEngine
 
             File.Move(stagingPath, fullTarget, overwrite: false);
             stagingPath = null;
+            onCreated?.Invoke(fullTarget);
             return computedTargetSha;
         }
         finally

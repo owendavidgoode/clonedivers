@@ -114,6 +114,31 @@ internal static class V29LinuxTests
         check(!File.Exists(srcBlob) && File.Exists(dstBlob) && (File.GetAttributes(dstBlob) & FileAttributes.ReadOnly) != 0,
             "DeleteFileClearingReadOnly preserves ReadOnly on surviving hardlink peer");
 
+        // LinuxForgePlayer.PruneExports unlinks stale linux-* exports without stripping ReadOnly from surviving hardlinked kept exports
+        var pruneRoot = Path.Combine(area, "cache", "linux-prune");
+        var linuxStale = Path.Combine(pruneRoot, "linux-" + new string('1', 32));
+        var linuxMidA = Path.Combine(pruneRoot, "linux-" + new string('2', 32));
+        var linuxMidB = Path.Combine(pruneRoot, "linux-" + new string('3', 32));
+        var linuxKeep = Path.Combine(pruneRoot, "linux-" + new string('4', 32));
+        foreach (var (d, minsAgo) in new[] { (linuxStale, 30), (linuxMidA, 20), (linuxMidB, 10), (linuxKeep, 0) })
+        {
+            Directory.CreateDirectory(d);
+            Directory.SetLastWriteTimeUtc(d, DateTime.UtcNow.AddMinutes(-minsAgo));
+        }
+        var staleShard = Path.Combine(linuxStale, "shared.patch_0");
+        var keepShard = Path.Combine(linuxKeep, "shared.patch_0");
+        await File.WriteAllBytesAsync(staleShard, blobPayload);
+        await File.WriteAllTextAsync(Path.Combine(linuxStale, HellForgePack.ReceiptName), "{}");
+        PackArtifactEngine.TryMarkReadOnly(staleShard);
+        await PackArtifactEngine.LinkOrCopyVerifiedAsync(staleShard, keepShard, blobPayload.Length, blobSha);
+        Directory.SetLastWriteTimeUtc(linuxStale, DateTime.UtcNow.AddMinutes(-30));
+        Directory.SetLastWriteTimeUtc(linuxKeep, DateTime.UtcNow);
+        LinuxForgePlayer.PruneExports(pruneRoot, linuxKeep, others: 2);
+        check(!Directory.Exists(linuxStale) &&
+              File.Exists(keepShard) &&
+              (File.GetAttributes(keepShard) & FileAttributes.ReadOnly) != 0,
+            "LinuxForgePlayer.PruneExports unlinks stale export while preserving ReadOnly on surviving hardlinked kept export");
+
         // 3. Proactive Frame-Pacing Advisor + SnoozedPacingTier on LinuxForgeHost
         var runId = "0123456789abcdef0123456789abcdef";
         var stamp = DateTimeOffset.Parse("2026-12-27T01:40:00Z");

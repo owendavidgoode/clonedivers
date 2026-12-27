@@ -112,10 +112,10 @@
       "Id": "clonedivers.clean-exit",
       "Name": "Clonedivers Clean Exit",
       "Version": "0.3.10",
-      "ArchiveSha256": "7abb051232391a9d3bd71f8c5b025d3021e56379505ffdcb690afd5688c40e0b",
+      "ArchiveSha256": "396ba048c644e781a4575bb53762fb405ed4c971c0c239e00a054a9e2ccf6960",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-27-r34/clean-exit-0.3.10.zip",
       "License": "MIT. Client-only task pool exhaustion handling, cloth pool expansion, invalid task rejection and stall diagnostics (0.3.10, gameplay false)",
-      "NativeContentHash": "4712aae74051c0a4727269e35da85086011daa7410e29398eef524c2c8f787fb",
+      "NativeContentHash": "24c083e31566890587ad159bc345574c646e5cdd228486ba357266207520e932",
       "Optional": true,
       "Options": [],
       "ChangeSummary": "Decouple live ship-join render waits from quit latches, format compact D1 lobby-drop flight tags, and bridge 1-tick host-migration gaps (0.3.10, gameplay false, per-player)"
@@ -220,10 +220,10 @@
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
       "Version": "0.5.108",
-      "ArchiveSha256": "d5107c5b79450838fe0a9bbccb75c74034d23ff1ef01ef8988eb2c41d284800f",
+      "ArchiveSha256": "7d3fc3466fc97e90fd7fac8bf6abb6ccabfaf07c874cb6a15e94e2ee1815ab1f",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-27-r34/chaos-invasions-0.5.108.zip",
       "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.108, gameplay true)",
-      "NativeContentHash": "2fabacadd37321128b70ecb18cd24edb198a271464cac5a67b70b8477fdeb147",
+      "NativeContentHash": "b3ad5e8c289d1f01de1c8dc7fa37a4ae10d27b97fbd8af620b696e14015d9941",
       "Optional": true,
       "Options": [],
       "ChangeSummary": "Harden co-op host migration, 1.5s ship-return teardown slices, 5s settled D12 ship polls, and live Tactical Radio volume scaling (0.5.108, gameplay true)"
@@ -447,7 +447,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 9,037,849 B, r34-dd3d). Every archive has independent SHA-256 and official HellForge content-hash pins.",
+  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 9,037,852 B, r34-2142). Every archive has independent SHA-256 and official HellForge content-hash pins.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

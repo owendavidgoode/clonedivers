@@ -3204,6 +3204,22 @@ static void Test10_V0310_H1_H2_H71_Regressions(void)
     assert(strstr(mig_fr, "DR(4)") != NULL);
     assert(strstr(mig_fr, "765611980") == NULL);
 
+    /* Negative 2-tick missing-host regression: 2 consecutive FR_HOST_NONE observations (even while world_mask != 0)
+     * MUST expire g_flight_last_remote_cookie so a later join to Host C records HS(N>R), NEVER a false HS(R>M)! */
+    memset(g_hf_log_ring, 0, sizeof(g_hf_log_ring));
+    host_peer = 0ULL;
+    memcpy(mock_lu + 0xB3A8u, &host_peer, sizeof(host_peer));
+    PollFlightCoopAndWorldState(&fr_mod, &fr_api, HF_STATE_MISSION, 11000);
+    assert(g_flight_last_remote_cookie != 0ULL); /* 1st missing-host tick retains cookie */
+    PollFlightCoopAndWorldState(&fr_mod, &fr_api, HF_STATE_MISSION, 11016);
+    assert(g_flight_last_remote_cookie == 0ULL); /* 2nd missing-host tick clears cookie */
+    memset(g_hf_log_ring, 0, sizeof(g_hf_log_ring));
+    host_peer = kHostPeerC;
+    memcpy(mock_lu + 0xB3A8u, &host_peer, sizeof(host_peer));
+    PollFlightCoopAndWorldState(&fr_mod, &fr_api, HF_STATE_MISSION, 11032);
+    assert(FindHfLogContaining("trig=lobby_drop(w4,") == NULL);
+    assert(g_flight_prev_host == FR_HOST_REMOTE);
+
     /* Worst-case length bound check on FormatLobbyDropDetailTag (PM, wF, p16, bk999999 -> <= 48 chars). */
     InterlockedExchange(&g_pool_rescues, 1234567);
     char max_detail[40];

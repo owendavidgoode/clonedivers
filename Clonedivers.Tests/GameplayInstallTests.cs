@@ -15,12 +15,12 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r34" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 9037849 &&
-            SquadFingerprint.Compute(catalog) == "r34-dd3d",
-            "the r34 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r34-dd3d");
+        check(catalog.Id == "build25480438-r34" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 9037852 &&
+            SquadFingerprint.Compute(catalog) == "r34-2142",
+            "the r34 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r34-2142");
         const string release = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-27-r34/";
         var uploads = catalog.Artifacts.Where(a => a.Url.StartsWith(release, StringComparison.Ordinal)).ToList();
-        check(uploads.Count == 13 && uploads.Sum(a => a.Bytes) == 2_089_986,
+        check(uploads.Count == 13 && uploads.Sum(a => a.Bytes) == 2_089_989,
             "only the thirteen r34 uploads count toward the tag download size");
         check(catalog.Artifacts.Single(a => a.Id == HellForgePreset.GuardDogs).Url ==
                 "https://github.com/Th3chef/Smarter-Guard-Dogs-and-Sentries/releases/download/v5.2.0/Smarter-Guard-Dogs-and-Sentries-5.2.0.zip" &&
@@ -52,8 +52,8 @@ internal static class GameplayInstallTests
         var heavySeaf = catalog.Artifacts.Single(a => a.Id == "local.heavy-seaf-presence");
         check(catalog.Artifacts.Where(a => a.Optional).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(HellForgePreset.Optional) &&
             HellForgePreset.Required.All(r => !HellForgePreset.Optional.Contains(r.Id)) &&
-            cleanExit.Version == "0.3.10" && cleanExit.Bytes == 60524 && cleanExit.Sha256 == "7abb051232391a9d3bd71f8c5b025d3021e56379505ffdcb690afd5688c40e0b" &&
-            cleanExit.ContentHash == "4712aae74051c0a4727269e35da85086011daa7410e29398eef524c2c8f787fb" &&
+            cleanExit.Version == "0.3.10" && cleanExit.Bytes == 60525 && cleanExit.Sha256 == "396ba048c644e781a4575bb53762fb405ed4c971c0c239e00a054a9e2ccf6960" &&
+            cleanExit.ContentHash == "24c083e31566890587ad159bc345574c646e5cdd228486ba357266207520e932" &&
             cleanExit.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-27-r34/clean-exit-0.3.10.zip",
             "Clean Exit stays optional with the exact 0.3.10 ship-join worker wake, compact D1 flight recorder, VirtualQuery cache filter, cloth pool and teardown guard pins");
         check(leafWriter.Name == "LEGO Compact Leaf Writer" && leafWriter.Version == "0.2.13" && leafWriter.Bytes == 300128 &&
@@ -102,9 +102,9 @@ internal static class GameplayInstallTests
             swLoc.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-27-r34/starwars-localization-0.2.26.zip" &&
             !swLoc.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal),
             "Star Wars Localization Bridge is optional with the exact 0.2.26 enemy, outpost, ship and Empire r72 Armory label pins");
-        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.108" && chaos.Bytes == 356386 &&
-            chaos.Sha256 == "d5107c5b79450838fe0a9bbccb75c74034d23ff1ef01ef8988eb2c41d284800f" &&
-            chaos.ContentHash == "2fabacadd37321128b70ecb18cd24edb198a271464cac5a67b70b8477fdeb147" &&
+        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.108" && chaos.Bytes == 356388 &&
+            chaos.Sha256 == "7d3fc3466fc97e90fd7fac8bf6abb6ccabfaf07c874cb6a15e94e2ee1815ab1f" &&
+            chaos.ContentHash == "b3ad5e8c289d1f01de1c8dc7fa37a4ae10d27b97fbd8af620b696e14015d9941" &&
             chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-27-r34/chaos-invasions-0.5.108.zip",
             "Chaos Invasions is optional with the exact 0.5.108 co-op migration, ship-return teardown, Tactical Radio volume and D12 patrol pins");
         check(doubled.Name == "Doubled Stratagems" && doubled.Optional && doubled.Version == "0.2.1" && doubled.Bytes == 43542 &&

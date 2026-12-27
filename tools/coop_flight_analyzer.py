@@ -108,39 +108,39 @@ CALL_SITES: dict[str, CallSitePointer] = {
     "clean_exit_format_summary": CallSitePointer(
         mod="clean-exit",
         file="forge-mods/clean-exit/src/clean_exit.c",
-        line=631,
+        line=634,
         function="FormatFlightRecorderSummary",
         binary_rva=None,
-        note="Formats <=206-byte lock-free 16-slot ring summary; space before ph= causes D1 tag clipping.",
+        note="Formats <=206-byte lock-free 16-slot ring summary; v2.9.0+ encodes w<hex>,<ST>,<RL>,p<N>,bk<N> inside trig=lobby_drop(...).",
     ),
     "clean_exit_is_quitting": CallSitePointer(
         mod="clean-exit",
         file="forge-mods/clean-exit/src/clean_exit.c",
-        line=826,
+        line=829,
         function="IsCleanExitQuitting",
         binary_rva=None,
-        note="Returns TRUE whenever renderCloseActive != 0, conflating live HF_STATE_SHIP RenderFlush with quit.",
+        note="Pre-v2.9.0 returned TRUE on renderCloseActive != 0; v2.9.0+ checks g_quitting / windowDestroyTick / wmCloseTick only.",
     ),
     "clean_exit_wake_stalled_workers": CallSitePointer(
         mod="clean-exit",
         file="forge-mods/clean-exit/src/clean_exit.c",
-        line=1466,
+        line=1481,
         function="WakeStalledWorkers",
         binary_rva="helldivers2.exe+0x625F80",
-        note="Blocks non-shutdown worker wakes outside HF_STATE_MISSION / HF_STATE_PREPARE_SHIP (blind on HF_STATE_SHIP).",
+        note="Pre-v2.9.0 blocked non-shutdown wakes on HF_STATE_SHIP; v2.9.0+ enables live worker wakes across HF_STATE_SHIP / PREPARE_MISSION.",
     ),
     "clean_exit_render_wait": CallSitePointer(
         mod="clean-exit",
         file="forge-mods/clean-exit/src/clean_exit.c",
-        line=2837,
+        line=2853,
         function="RenderWait",
         binary_rva="helldivers2.exe+0xFBE98 / +0xFBF42 / +0x87B06 / +0x88417",
-        note="Sets renderCloseActive=1 in HF_STATE_SHIP during RenderFlush, shrinking Bikeshed drain to 250ms.",
+        note="Stingray renderer ticket wait detour; v2.9.0+ tracks g_render_wait_depth separately from g_quitting during live HF_STATE_SHIP RenderFlush.",
     ),
     "clean_exit_wake_render_workers": CallSitePointer(
         mod="clean-exit",
         file="forge-mods/clean-exit/src/clean_exit.c",
-        line=2909,
+        line=2926,
         function="WakeRenderWorkers",
         binary_rva="helldivers2.exe+0x10BB9A / +0x1060D0",
         note="Generation-tagged 4-wake budget across RenderPoll (+0x10BB9A) and WindowPump (+0x1060D0).",
@@ -148,15 +148,15 @@ CALL_SITES: dict[str, CallSitePointer] = {
     "clean_exit_bikeshed_create": CallSitePointer(
         mod="clean-exit",
         file="forge-mods/clean-exit/src/clean_exit.c",
-        line=3041,
+        line=3058,
         function="Detour_Bikeshed_CreateTasks",
         binary_rva="helldivers2.exe+0x623E50",
-        note="8,192-slot exhaustion backpressure + safe channel {10,0,1,2} drain; drops from 1500ms to 250ms when renderCloseActive=1.",
+        note="8,192-slot exhaustion backpressure + safe channel {10,0,1,2} drain (1500ms live budget vs 250ms committed-quit budget).",
     ),
     "clean_exit_tm_create": CallSitePointer(
         mod="clean-exit",
         file="forge-mods/clean-exit/src/clean_exit.c",
-        line=3194,
+        line=3211,
         function="Detour_TaskManager_CreateTasks",
         binary_rva="helldivers2.exe+0x626020 (bypasses +0x626296)",
         note="Pre-fills BIKESHED_INVALID_TASK_ID and passes queue_group=0,priority=0 to skip unguarded +0x626296 loop.",
@@ -164,31 +164,31 @@ CALL_SITES: dict[str, CallSitePointer] = {
     "clean_exit_tm_is_complete": CallSitePointer(
         mod="clean-exit",
         file="forge-mods/clean-exit/src/clean_exit.c",
-        line=3405,
+        line=3422,
         function="Detour_TaskManager_IsTaskComplete",
         binary_rva="helldivers2.exe+0x626860",
-        note="Main-thread wait poll hook; WakeStalledWorkers nudge is gated off in HF_STATE_SHIP and HF_STATE_PREPARE_MISSION.",
+        note="Main-thread wait poll hook nudging WakeStalledWorkers when worker threads stall on task completion barriers.",
     ),
     "clean_exit_stall_sampler": CallSitePointer(
         mod="clean-exit",
         file="forge-mods/clean-exit/src/clean_exit.c",
-        line=3803,
+        line=3820,
         function="SampleMainThreadStall",
         binary_rva=None,
-        note="3000ms non-destructive main-thread RIP/stack sampler; aborts when renderCloseActive != 0 (line 3827).",
+        note="3000ms non-destructive main-thread RIP/stack sampler active across live ship/mission stalls while not committed-quitting.",
     ),
     "clean_exit_poll_coop": CallSitePointer(
         mod="clean-exit",
         file="forge-mods/clean-exit/src/clean_exit.c",
-        line=4078,
+        line=4135,
         function="PollFlightCoopAndWorldState",
         binary_rva=None,
-        note="Tracks RL/HS/PR/WL/LB/SY/DR transitions; direct deref after MbiSpanCache + 1-tick HS(R>N>R) cookie gap.",
+        note="Tracks RL/HS/PR/WL/LB/SY/DR transitions via hf->read safe probes and strict 1-tick HS(R>N>R) cookie migration window.",
     ),
     "clean_exit_watchdog": CallSitePointer(
         mod="clean-exit",
         file="forge-mods/clean-exit/src/clean_exit.c",
-        line=4409,
+        line=4504,
         function="Watchdog",
         binary_rva=None,
         note="Monitors committed_quit (20s), wm_close (20s), window_destroyed (12s), and 3s main-thread stalls.",
@@ -196,7 +196,7 @@ CALL_SITES: dict[str, CallSitePointer] = {
     "clean_exit_fault_veh": CallSitePointer(
         mod="clean-exit",
         file="forge-mods/clean-exit/src/clean_exit.c",
-        line=4551,
+        line=4646,
         function="Fault",
         binary_rva="helldivers2.exe+0x626296",
         note="Vectored exception handler recording lock-free trig=fault(...) and guarding teardown-only +0x626296 AV.",
@@ -204,7 +204,7 @@ CALL_SITES: dict[str, CallSitePointer] = {
     "chaos_record_owned_pkg": CallSitePointer(
         mod="chaos-invasions",
         file="forge-mods/chaos-invasions/src/chaos_invasions.c",
-        line=515,
+        line=518,
         function="ChaosRecordOwnedPkg",
         binary_rva=None,
         note="Refuses new package claims while g_ship_release_retries && g_chaos_owned_pkg_count remain non-zero.",
@@ -212,10 +212,10 @@ CALL_SITES: dict[str, CallSitePointer] = {
     "chaos_apply_shared_state": CallSitePointer(
         mod="chaos-invasions",
         file="forge-mods/chaos-invasions/src/chaos_invasions.c",
-        line=1829,
+        line=1839,
         function="ApplySharedState",
         binary_rva=None,
-        note="Adopts host_peer/epoch via ChaosAirNoticeAdoptHostEpoch; surviving non-promoted joiners wait until share poll/event.",
+        note="Adopts host_peer/epoch via ChaosAirNoticeAdoptHostEpoch; v2.9.0+ forces immediate status heartbeat after upstream host change.",
     ),
     "chaos_adopt_host_epoch": CallSitePointer(
         mod="chaos-invasions",
@@ -228,15 +228,15 @@ CALL_SITES: dict[str, CallSitePointer] = {
     "chaos_release_owned_pkgs": CallSitePointer(
         mod="chaos-invasions",
         file="forge-mods/chaos-invasions/src/chaos_invasions.c",
-        line=2094,
+        line=2104,
         function="ReleaseChaosOwnedPackages",
         binary_rva="game.dll+0x12FE4E0",
-        note="Releases up to CHAOS_RELEASE_SLICE (12) refcounted packages/tick (line 2123) during post-migration ship load.",
+        note="Releases up to CHAOS_RELEASE_SLICE (12) refcounted packages/tick during post-migration ship load.",
     ),
     "chaos_preload_foreign_paced": CallSitePointer(
         mod="chaos-invasions",
         file="forge-mods/chaos-invasions/src/chaos_invasions.c",
-        line=2164,
+        line=2174,
         function="PreloadForeignFactionPackagesPaced",
         binary_rva="game.dll+0x12FE350",
         note="Streams foreign faction packages at 4 pkgs/s in PREPARE_MISSION and 12 pkgs/s in MISSION.",
@@ -244,7 +244,7 @@ CALL_SITES: dict[str, CallSitePointer] = {
     "chaos_service_drop_zones": CallSitePointer(
         mod="chaos-invasions",
         file="forge-mods/chaos-invasions/src/chaos_invasions.c",
-        line=4784,
+        line=4794,
         function="ServiceChaosDropZones",
         binary_rva=None,
         note="Reconciles active drop-zone seat reservations and pre-touchdown carrier shoot-downs.",
@@ -252,15 +252,15 @@ CALL_SITES: dict[str, CallSitePointer] = {
     "chaos_d12_slot_sync": CallSitePointer(
         mod="chaos-invasions",
         file="forge-mods/chaos-invasions/src/chaos_invasions.c",
-        line=6872,
+        line=6890,
         function="ChaosEnsureD12SlotAndItemEx",
         binary_rva=None,
-        note="Acquires g_d12_sync_lock and syncs registered-items.json at 10 Hz on HF_STATE_SHIP (line 12713).",
+        note="Acquires g_d12_sync_lock and syncs registered-items.json on HF_STATE_SHIP.",
     ),
     "chaos_load_entities_detour": CallSitePointer(
         mod="chaos-invasions",
         file="forge-mods/chaos-invasions/src/chaos_invasions.c",
-        line=7598,
+        line=7616,
         function="ChaosLoadEntitiesDetour",
         binary_rva=None,
         note="LoadEntities hook acquiring g_d12_sync_lock with force_reg_read=1 during entity streaming.",
@@ -268,79 +268,79 @@ CALL_SITES: dict[str, CallSitePointer] = {
     "chaos_handle_host_migration": CallSitePointer(
         mod="chaos-invasions",
         file="forge-mods/chaos-invasions/src/chaos_invasions.c",
-        line=11658,
+        line=11691,
         function="HandleHostMigration",
         binary_rva=None,
-        note="Increments g_mission_epoch and fences owned_alias escrow on 0->1 / 1->0 binary Host() transitions only.",
+        note="Increments g_mission_epoch and fences owned_alias escrow on 0->1 / 1->0 host-role transitions (paired with HandleJoinerUpstreamHostChanged in v2.9.0+).",
     ),
     "chaos_preload_client_aux": CallSitePointer(
         mod="chaos-invasions",
         file="forge-mods/chaos-invasions/src/chaos_invasions.c",
-        line=12300,
+        line=12417,
         function="PreloadClientAuxBundles",
         binary_rva="game.dll+0x12FE350",
-        note="Unconditionally warms Eagle, Gunship, and AT-TE bundles on joiners.",
+        note="Warms Eagle, Gunship, and AT-TE bundles on joiners.",
     ),
     "chaos_update_role_check": CallSitePointer(
         mod="chaos-invasions",
         file="forge-mods/chaos-invasions/src/chaos_invasions.c",
-        line=12631,
+        line=12730,
         function="ChaosUpdate",
         binary_rva=None,
-        note="Collapses role to binary Host(); misses JOINER(Host A)->JOINER(Host B) 3-4p host migration and HOST->SOLO peer loss.",
+        note="Pre-v2.9.0 collapsed role to binary Host(); v2.9.0+ reconciles JOINER(Host A)->JOINER(Host B) upstream host handoff and HOST->SOLO peer departure.",
     ),
     "seaf_worker_heap_scan": CallSitePointer(
         mod="heavy-seaf-presence",
         file="forge-mods/heavy-seaf-presence/src/heavy_seaf_presence.cpp",
-        line=885,
+        line=983,
         function="Worker",
         binary_rva=None,
-        note="Runs full-process VirtualQuery + 256KiB ReadProcessMemory scans during HF_STATE_SHIP and HF_STATE_PREPARE_SHIP.",
+        note="Pre-v2.9.0 scanned heap during HF_STATE_SHIP; v2.9.0+ pauses VirtualQuery/ReadProcessMemory scans outside HF_STATE_MISSION.",
     ),
     "seaf_reconcile_inflight": CallSitePointer(
         mod="heavy-seaf-presence",
         file="forge-mods/heavy-seaf-presence/src/heavy_seaf_presence.cpp",
-        line=1587,
+        line=1729,
         function="HeavyReconcileInflightSeaf",
         binary_rva=None,
-        note="Aggregate living-delta deduction leaks phantom inflight seats for up to 25s when existing SEAF die during unload.",
+        note="Reconciles inflight SEAF seat reservations against living entity counts and shuttle completion.",
     ),
     "seaf_dispatch_calls": CallSitePointer(
         mod="heavy-seaf-presence",
         file="forge-mods/heavy-seaf-presence/src/seaf_squads/seaf_squads.cpp",
-        line=109,
+        line=154,
         function="DispatchCalls",
         binary_rva=None,
-        note="Line 131 `if(entered)unverified_troops+=6;` permanently leaks 6 of 18 custom seats on any post-spawn throw.",
+        note="Pre-v2.9.0 leaked 6 of 18 custom seats on post-spawn throws; v2.9.0+ rolls back unverified_troops and retires orphaned shuttles.",
     ),
     "seaf_ship_asset_tick": CallSitePointer(
         mod="heavy-seaf-presence",
         file="forge-mods/heavy-seaf-presence/src/seaf_squads/seaf_squads.cpp",
-        line=160,
+        line=189,
         function="Tick",
         binary_rva="game.dll+0x3326D10",
-        note="Streams 23 packages on HF_STATE_SHIP (even on joiners) and calls population() when director is NULL, latching failed=true.",
+        note="Pre-v2.9.0 streamed 23 packages and called population() on HF_STATE_SHIP; v2.9.0+ defers streaming and population() to active mission authority.",
     ),
     "seaf_deliver_shuttle": CallSitePointer(
         mod="heavy-seaf-presence",
         file="forge-mods/heavy-seaf-presence/src/seaf_squads/delivery.h",
-        line=79,
+        line=80,
         function="deliver",
         binary_rva="game.dll+0xFD9710",
-        note="Sets entered=true before RequestEntitySpawn (0xFD9710); post-spawn throws at lines 104-109 orphan Delivery + leak 6 seats.",
+        note="Spawns SEAF shuttle via RequestEntitySpawn (0xFD9710); v2.9.0+ tracks spawned entity ID for rollback on post-spawn validation failure.",
     ),
     "seaf_uncatalogued_pkg_pin": CallSitePointer(
         mod="heavy-seaf-presence",
         file="forge-mods/heavy-seaf-presence/src/seaf_squads/assets.h",
-        line=29,
+        line=73,
         function="load_squad_package",
         binary_rva="game.dll+0x12FE350",
-        note="Requests 4 uncatalogued packages into held_packages on ship/mission and never releases their refcounts.",
+        note="Requests custom squad packages into held_packages; v2.9.0+ releases held refcounts via release_held_squad_packages() on mission exit.",
     ),
     "launcher_sanitize_flight_tag": CallSitePointer(
         mod="Clonedivers",
         file="Clonedivers/SquadReportClient.cs",
-        line=276,
+        line=282,
         function="SanitizeFlightRecorderTag",
         binary_rva=None,
         note="Clips flight_recorder line at first whitespace (`^trig=[A-Za-z0-9_+.,:=()-]{1,64}$`), stripping ph=/g=/bc= from /session.",
@@ -348,10 +348,10 @@ CALL_SITES: dict[str, CallSitePointer] = {
     "telemetry_admin_squad": CallSitePointer(
         mod="telemetry",
         file="telemetry/src/index.ts",
-        line=279,
+        line=280,
         function="fetch (/admin/squad)",
         binary_rva=None,
-        note="Returns latest session per player (RN=1) + 25 crashes; exit-0 lobby_drop sessions have no crash log_tail row.",
+        note="Returns latest session per player (RN=1), recent_abnormal_sessions (v2.9.0+), pacing_cohorts, and 25 crashes.",
     ),
 }
 
@@ -1154,6 +1154,28 @@ def _clamp01(val: float) -> float:
     return max(0.0, min(0.99, val))
 
 
+_CATALOG_REV_RE = re.compile(r"(?:^|[^a-z0-9])r(?P<rev>\d{2,3})-[0-9a-f]{4}\b", re.IGNORECASE)
+_SEMVER_PREFIX_RE = re.compile(r"^\s*v?(?P<maj>\d+)\.(?P<min>\d+)(?:\.(?P<pat>\d+))?")
+
+
+def _is_v29_or_r34_plus(inp: NormalizedIncidentInput, evs: Sequence[FlightRecorderEvent]) -> bool:
+    """True when session/log metadata proves v2.9.0+ / catalog r34+ (where #49-#53 root causes are fixed)."""
+    if inp.launcher_version:
+        mv = _SEMVER_PREFIX_RE.match(inp.launcher_version)
+        if mv:
+            tup = (int(mv.group("maj")), int(mv.group("min")), int(mv.group("pat") or 0))
+            return tup >= (2, 9, 0)
+    if inp.match_hash:
+        mr = _CATALOG_REV_RE.search(inp.match_hash)
+        if mr:
+            return int(mr.group("rev")) >= 34
+    if "CHAOS_UPSTREAM_HOST_CHANGED" in inp.log_text or "cd29:" in inp.log_text:
+        return True
+    if any(ev.trigger == "lobby_drop" and bool(ev.enriched_tag_meta) for ev in evs):
+        return True
+    return False
+
+
 def classify_incident(
     inp: NormalizedIncidentInput,
     min_confidence: float = 0.20,
@@ -1259,7 +1281,9 @@ def classify_incident(
                 f"`MAIN_THREAD_STALL_SAMPLE` gap={sm['gap_ms']}ms in state={sm['state']} rip={sm['rip']} stack={sm['stack']}."
             )
 
-    # Ship-state RenderFlush premature 250ms pool_timeout (#49/#52 side-effect of renderCloseActive=1!)
+    is_v29_plus = _is_v29_or_r34_plus(inp, evs)
+
+    # Ship-state RenderFlush premature 250ms pool_timeout (pre-v2.9.0 / <= r33 renderCloseActive=1 bug, or unexpected <=320ms regression)
     for ev in evs:
         if (
             ev.trigger == "abnormal_teardown"
@@ -1269,19 +1293,30 @@ def classify_incident(
             and ev.phase.state_code == "SH"
             and not any(bc.code == "QT" for bc in ev.breadcrumbs)
         ):
-            ship_stall_score = max(ship_stall_score, 0.82)
-            ship_stall_evidence.append(
-                f"In-play `HF_STATE_SHIP` hit `{ev.raw_tag}` (~250ms quit budget instead of 1500ms live budget) without `QT(...)` — caused by `RenderWait` setting `renderCloseActive=1` during ship `RenderFlush`."
-            )
+            if not is_v29_plus:
+                ship_stall_score = max(ship_stall_score, 0.82)
+                ship_stall_evidence.append(
+                    f"Pre-v2.9.0 (`<= r33`): in-play `HF_STATE_SHIP` hit `{ev.raw_tag}` (~250ms quit budget instead of 1500ms live budget) without `QT(...)` due to legacy `RenderWait` conflating `RenderFlush` with quit."
+                )
+            else:
+                ship_stall_score = max(ship_stall_score, 0.78)
+                ship_stall_evidence.append(
+                    f"v2.9.0+ (`r34+`) regression check: in-play `HF_STATE_SHIP` hit `{ev.raw_tag}` (<=320ms pool_timeout without `QT(...)`); verify `g_quitting` vs `g_render_wait_depth` separation."
+                )
 
     if ship_stall_score >= min_confidence:
+        ship_summary = (
+            "Main gameplay thread stalled >=3s on ship/join barrier during peer package streaming or RenderFlush/TaskManager wait (v2.9.0+/r34+: inspect live HF_STATE_SHIP worker-wake telemetry and peer bundle load)."
+            if is_v29_plus
+            else "Main gameplay thread stalled >=3s on ship/join barrier while streaming peer packages or waiting on RenderFlush/TaskManager (pre-v2.9.0/<=r33 lacked HF_STATE_SHIP worker wakes)."
+        )
         matches.append(
             SignatureMatch(
                 signature="ship_join_package_stall",
                 issue_refs=["#49", "#52"],
                 confidence=_clamp01(ship_stall_score),
                 severity="high",
-                summary="Main gameplay thread stalled >=3s on ship/join barrier while streaming peer packages or waiting on RenderFlush/TaskManager without HF_STATE_SHIP worker wakes.",
+                summary=ship_summary,
                 evidence=ship_stall_evidence,
                 call_sites=[
                     CALL_SITES["clean_exit_wake_stalled_workers"],
@@ -1342,9 +1377,14 @@ def classify_incident(
             and ev.phase.peers >= 2
         ):
             handoff_score = max(handoff_score, 0.91)
-            handoff_evidence.append(
-                f"Surviving non-promoted joiner (`ph={ev.phase.state_code},J,p{ev.phase.peers}` with `HS(R>M)`/`DR(0x4)`): `ChaosUpdate` binary `Host()` stays 0->0 so `HandleHostMigration` never ran on this peer."
-            )
+            if not is_v29_plus:
+                handoff_evidence.append(
+                    f"Surviving non-promoted joiner (`ph={ev.phase.state_code},J,p{ev.phase.peers}` with `HS(R>M)`/`DR(0x4)`, pre-v2.9.0/`<= r33`): legacy binary `Host()` stayed 0->0 so `HandleHostMigration` never ran on this peer."
+                )
+            else:
+                handoff_evidence.append(
+                    f"Surviving non-promoted joiner (`ph={ev.phase.state_code},J,p{ev.phase.peers}` with `HS(R>M)`/`DR(0x4)`, v2.9.0+/`r34+`): upstream host handoff observed; verify `CHAOS_UPSTREAM_HOST_CHANGED` epoch reset and new-host heartbeat sync."
+                )
 
     if handoff_score >= min_confidence:
         matches.append(

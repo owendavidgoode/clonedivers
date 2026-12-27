@@ -309,45 +309,86 @@ export default {
                 CASE WHEN TRIM(s.perf_tier) = '' THEN 'unknown' ELSE LOWER(TRIM(s.perf_tier)) END,
                 CASE WHEN TRIM(s.director_mode) = '' THEN 'standard' ELSE LOWER(TRIM(s.director_mode)) END
             ),
-            vram_attributed AS (
+            vram_raw AS (
               SELECT
                 CASE WHEN TRIM(cr.mode) = '' THEN 'unknown' ELSE LOWER(TRIM(cr.mode)) END AS mode,
                 CASE WHEN TRIM(cr.perf_tier) = '' THEN 'unknown' ELSE LOWER(TRIM(cr.perf_tier)) END AS perf_tier,
+                LOWER(TRIM(cr.player)) AS player_norm,
+                cr.received_utc AS received_utc
+              FROM crash_reports cr
+              WHERE cr.received_utc >= ?
+                AND cr.crash_class = 'OutOfVram'
+            ),
+            vram_attributed AS (
+              SELECT
+                vr.mode,
+                vr.perf_tier,
                 COALESCE(
                   (SELECT CASE WHEN TRIM(s2.director_mode) = '' THEN 'standard' ELSE LOWER(TRIM(s2.director_mode)) END
                    FROM squad_sessions s2
-                   WHERE LOWER(TRIM(s2.player)) = LOWER(TRIM(cr.player))
-                     AND s2.received_utc <= cr.received_utc
+                   WHERE LOWER(TRIM(s2.player)) = vr.player_norm
+                     AND (CASE WHEN TRIM(s2.mode) = '' THEN 'unknown' ELSE LOWER(TRIM(s2.mode)) END) = vr.mode
+                     AND (CASE WHEN TRIM(s2.perf_tier) = '' THEN 'unknown' ELSE LOWER(TRIM(s2.perf_tier)) END) = vr.perf_tier
+                     AND s2.received_utc <= vr.received_utc
                    ORDER BY s2.received_utc DESC, s2.id DESC
                    LIMIT 1),
                   (SELECT CASE WHEN TRIM(p2.director_mode) = '' THEN 'standard' ELSE LOWER(TRIM(p2.director_mode)) END
                    FROM squad_presence p2
-                   WHERE LOWER(TRIM(p2.player)) = LOWER(TRIM(cr.player))
+                   WHERE LOWER(TRIM(p2.player)) = vr.player_norm
+                     AND (CASE WHEN TRIM(p2.mode) = '' THEN 'unknown' ELSE LOWER(TRIM(p2.mode)) END) = vr.mode
+                     AND (CASE WHEN TRIM(p2.perf_tier) = '' THEN 'unknown' ELSE LOWER(TRIM(p2.perf_tier)) END) = vr.perf_tier
+                   ORDER BY p2.updated_utc DESC, p2.presence_id DESC
                    LIMIT 1),
                   (SELECT c2.director_mode
                    FROM cohorts c2
-                   WHERE c2.mode = (CASE WHEN TRIM(cr.mode) = '' THEN 'unknown' ELSE LOWER(TRIM(cr.mode)) END)
-                     AND c2.perf_tier = (CASE WHEN TRIM(cr.perf_tier) = '' THEN 'unknown' ELSE LOWER(TRIM(cr.perf_tier)) END)
+                   WHERE c2.mode = vr.mode
+                     AND c2.perf_tier = vr.perf_tier
                    ORDER BY c2.session_count DESC, c2.director_mode ASC
                    LIMIT 1),
                   'standard'
                 ) AS director_mode
-              FROM crash_reports cr
-              WHERE cr.received_utc >= ?
-                AND cr.crash_class = 'OutOfVram'
+              FROM vram_raw vr
+            ),
+            combined_cohorts AS (
+              SELECT
+                c.mode,
+                c.perf_tier,
+                c.director_mode,
+                c.session_count,
+                c.avg_fps_mean,
+                c.low1_fps_mean,
+                c.severe_stutter_count,
+                (SELECT COUNT(*) FROM vram_attributed va
+                 WHERE va.mode = c.mode AND va.perf_tier = c.perf_tier AND va.director_mode = c.director_mode) AS vram_crash_count
+              FROM cohorts c
+              UNION ALL
+              SELECT
+                va.mode,
+                va.perf_tier,
+                va.director_mode,
+                0 AS session_count,
+                NULL AS avg_fps_mean,
+                NULL AS low1_fps_mean,
+                0 AS severe_stutter_count,
+                COUNT(*) AS vram_crash_count
+              FROM vram_attributed va
+              WHERE NOT EXISTS (
+                SELECT 1 FROM cohorts c0
+                WHERE c0.mode = va.mode AND c0.perf_tier = va.perf_tier AND c0.director_mode = va.director_mode
+              )
+              GROUP BY va.mode, va.perf_tier, va.director_mode
             )
             SELECT
-              c.mode,
-              c.perf_tier,
-              c.director_mode,
-              c.session_count,
-              c.avg_fps_mean,
-              c.low1_fps_mean,
-              c.severe_stutter_count,
-              (SELECT COUNT(*) FROM vram_attributed va
-               WHERE va.mode = c.mode AND va.perf_tier = c.perf_tier AND va.director_mode = c.director_mode) AS vram_crash_count
-            FROM cohorts c
-            ORDER BY c.session_count DESC, c.mode ASC, c.perf_tier ASC
+              mode,
+              perf_tier,
+              director_mode,
+              session_count,
+              avg_fps_mean,
+              low1_fps_mean,
+              severe_stutter_count,
+              vram_crash_count
+            FROM combined_cohorts
+            ORDER BY session_count DESC, vram_crash_count DESC, mode ASC, perf_tier ASC, director_mode ASC
             LIMIT 50
           `).bind(cutoff30d, cutoff30d).all()).results;
           const sessions = (await env.DB.prepare(`

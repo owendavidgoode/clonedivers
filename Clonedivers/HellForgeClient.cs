@@ -1213,10 +1213,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             }
             finally
             {
-                if (old != null && Directory.Exists(old.Folder))
-                    PackArtifactEngine.MarkFilesReadOnlyInDirectory(old.Folder, f => !f.EndsWith(".json", StringComparison.OrdinalIgnoreCase));
-                PackArtifactEngine.MarkFilesReadOnlyInDirectory(Path.Combine(backup, "previous-pack"), f => !f.EndsWith(".json", StringComparison.OrdinalIgnoreCase));
-                PackArtifactEngine.MarkFilesReadOnlyInDirectory(folder, f => !f.EndsWith(".json", StringComparison.OrdinalIgnoreCase));
+                ResealManagedImmutableFolders(old?.Folder, Path.Combine(backup, "previous-pack"), folder);
             }
             if (Text(imported, "id") != HellForgePack.PackId(selection.Mode)) throw new InvalidDataException("HellForge imported an unexpected pack ID.");
             progress?.Report(new("Applying pack settings", "Enabling selected universe and Steam co-op…", IsIndeterminate: true, CanCancel: false));
@@ -1505,7 +1502,14 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             if (old == null)
             {
                 PackArtifactEngine.ClearReadOnlyInDirectory(found.Folder);
-                await commands.RunAsync(["mod-remove", "--id", id], ct);
+                try
+                {
+                    await commands.RunAsync(["mod-remove", "--id", id], ct);
+                }
+                finally
+                {
+                    ResealManagedImmutableFolders(found.Folder);
+                }
             }
             else
             {
@@ -1518,7 +1522,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
                 }
                 finally
                 {
-                    PackArtifactEngine.MarkFilesReadOnlyInDirectory(source, f => !f.EndsWith(".json", StringComparison.OrdinalIgnoreCase));
+                    ResealManagedImmutableFolders(found.Folder, source);
                 }
                 if (Text(imported, "id") != id) throw new InvalidDataException("The restore returned a different pack ID.");
             }
@@ -1582,6 +1586,43 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             ValidateModFolder(restored.Folder);
             if (!await MatchesPackBackupAsync(restored.Folder, evidence, ct)) throw new InvalidDataException("The restored appearance differs from its saved files.");
         }
+    }
+
+    void ResealManagedImmutableFolders(params string?[] extraFolders)
+    {
+        static bool IsPackBlob(string f) => !f.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
+        foreach (var folder in extraFolders)
+        {
+            if (!string.IsNullOrWhiteSpace(folder) && Directory.Exists(folder))
+                PackArtifactEngine.MarkFilesReadOnlyInDirectory(folder, IsPackBlob);
+        }
+        try
+        {
+            var exportsDir = Path.Combine(CacheRoot, "exports");
+            if (Directory.Exists(exportsDir) && (File.GetAttributes(exportsDir) & FileAttributes.ReparsePoint) == 0)
+            {
+                foreach (var exp in Directory.EnumerateDirectories(exportsDir))
+                {
+                    var name = Path.GetFileName(exp);
+                    if (!name.StartsWith("deleting-", StringComparison.OrdinalIgnoreCase) &&
+                        File.Exists(Path.Combine(exp, HellForgePack.ReceiptName)))
+                    {
+                        PackArtifactEngine.MarkFilesReadOnlyInDirectory(exp, IsPackBlob);
+                    }
+                }
+            }
+            var backupsDir = Path.Combine(CacheRoot, "backups");
+            if (Directory.Exists(backupsDir) && (File.GetAttributes(backupsDir) & FileAttributes.ReparsePoint) == 0)
+            {
+                foreach (var bak in Directory.EnumerateDirectories(backupsDir))
+                {
+                    var prev = Path.Combine(bak, "previous-pack");
+                    if (Directory.Exists(prev))
+                        PackArtifactEngine.MarkFilesReadOnlyInDirectory(prev, IsPackBlob);
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
     }
 
     internal string VerifyCachePath(HellForgePack.Selection selection) =>
